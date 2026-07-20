@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dadi-cart"
+version = "0.0.1"
+description = "Voice-first assisted grocery ordering prototype"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=2,<3",
+    "pydantic>=2.7,<3",
+    "python-dotenv>=1,<2",
+    "python-telegram-bot>=22,<23",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

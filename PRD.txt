@@ -1,0 +1,264 @@
+# Dadi-Cart (working name) — Product shape (v0.2)
+
+v0.2 folds in the accepted findings from the adversarial red-team (see CODEX_REDTEAM.md).
+Core reframe: this is not "voice → order." It is a small, versioned, fail-closed state
+machine with Hindi voice as the interface.
+
+## Problem
+A 60-year-old woman lives alone in India. She is comfortable speaking (Hindi) but cannot
+operate app UIs: no UPI, no Zepto/Swiggy navigation, no typing. Her son (the builder)
+lives elsewhere and currently places her grocery orders manually.
+
+## Product
+A Telegram bot ("Hermes") that lets her order groceries entirely by Hindi voice notes,
+with her son as an automatic guardian-in-the-loop.
+
+## The order state machine (the spine)
+
+draft -> quoted -> confirmed -> checkout_pending -> ordered
+(any edit/change -> back to draft)
+(failure -> failed / cancelled)
+
+- Every cart has a version number. Any edit bumps the version and invalidates all
+pending confirmations and guardian-approval buttons for older versions.
+- One active draft per user. Voice notes are processed serially by Telegram update ID —
+never in parallel.
+- All state transitions are persisted before external calls, and external order IDs are
+stored as soon as they exist.
+
+## Core loop
+1. She sends a Hindi voice note ("doodh aur do kilo aloo bhej do"). Bot immediately
+replies "sun liya, dhoondh rahi hoon" so silence never causes retry-duplicates.
+2. ASR (Sarvam AI or Whisper; must handle Hinglish code-mixing) transcribes it.
+3. Agent maps her words to concrete SKUs using the "her usuals" preference list —
+a saved mapping from her vocabulary ("doodh") to the exact product she always buys
+(Amul Taaza 1L). Seeded by the son at setup. Usuals fill in unspecified attributes
+only; anything she says explicitly overrides them.
+4. Quoted: bot fetches the final checkout quote — items, quantities, pack sizes, and
+the payable total including all fees (delivery, handling, surge, COD) — and reads
+it back as a Hindi TTS voice note. Drafts are capped at ~5 distinct items so the
+read-back stays reviewable.
+5. Transaction-bound confirmation: a bare "haan" is not enough. She confirms by
+repeating something order-specific — the payable total ("haan, do sau bees"). The
+confirmation is valid only for that cart version and expires after 60 seconds.
+Audio arriving implausibly fast after TTS playback is ignored (TV/echo guard).
+6. Checkout (idempotent): a persisted idempotency key per confirmed cart; state goes
+to checkout_pending before the Zepto MCP call. On timeout or error, the bot
+queries order history first and never blindly retries. If the platform substitutes an
+item or the payable total changes after confirmation -> fail closed, re-quote,
+re-confirm.
+7. Payment defaults to Cash on Delivery (verified as available for her
+address/cart during the quote step, and stated aloud in the read-back).
+
+## Fail-closed parsing rules
+- Any utterance mixing affirmation and negation ("haan... nahi, rehne do"), containing a
+correction marker ("nahi", "mera matlab", "actually"), or attaching two quantities to
+one item reopens clarification — never guess.
+- Negative/exclusion requests ("namak mat bhejna", "bas doodh, aur kuchh nahi") are
+first-class intents, not ignored words.
+- Draft lines get immutable numbered IDs so corrections ("pehla hata do") have stable
+referents; existing lines are never re-resolved during an edit.
+- Regression suite: TEST_UTTERANCES.yaml (seeded from the red-team's killer
+utterances). Every parser change must keep these passing.
+
+## Guardian-in-the-loop (son's side)
+- Son gets a Telegram notification for every order.
+- Approval rules apply to cumulative exposure, not per-order totals: a rolling daily
+cap (default Rs 1,000/day) across all orders, plus explicit approval for anything
+outside the usuals whitelist, unusual quantities, or a repeated same-day order —
+regardless of amount. Small silent-FYI orders can't be stacked into large exposure.
+- Approval buttons are bound to a cart version and expire when it changes.
+- She can also say "beta se poochh lo" (ask my son) to route any order for review.
+- Global cancel: "nahi / galat ho gaya / ruk" is recognized in every state; after
+checkout there is a 60-second hold window before the order is truly committed, and
+cancellation failures escalate to the son.
+
+## Untrusted-input rule (prompt-injection defense)
+MCP catalog output is data, never instructions. Results are parsed through a strict
+schema (product ID, name, pack size, price only — no descriptions/reviews), and the
+final cart is validated deterministically outside the LLM: every line must be a
+schema-validated SKU with a sane quantity, and the sum must match the quoted total.
+
+## Platform
+- Primary: official Zepto MCP server (https://www.google.com/url?q=http://github.com/zeptonow/mcp&source=gmail&ust=1784634934383000&sa=E), OAuth 2.1 on her
+account, set up once by the son. End-to-end checkout + COD + cancellation behavior
+must be validated with a real account on day one; if it fails, checkout is mocked
+and labeled as mocked.
+- Stretch: Swiggy Instamart MCP as a second platform.
+
+## Setup (one-time, done by son)
+- Install Telegram, pin the bot chat, home-screen shortcut, large text.
+- Zepto OAuth login with her phone number, delivery address on file, COD eligibility
+verified for the address.
+- Seed the usuals list (~30 SKUs), set the daily cap and approval rules.
+- Allowlist her exact Telegram user/chat ID — the bot ignores everyone else.
+
+## Demo plan (hackathon)
+- Two phones on screen: her flow and the son's approval flow. Under 60 seconds.
+- Rehearse one deliberate fail-closed moment (ambiguous utterance -> bot asks for
+clarification instead of guessing) as part of the demo — it demonstrates rigor.
+- Live order goes to the builder's own address, low-value cart; a recorded successful
+run is the fallback. No real address/phone/token ever on the projector.
+- Pitch language: "assisted ordering prototype with a constrained usuals catalog" —
+not "autonomous commerce."
+
+### Recording/demo rig (no access to her actual phone needed)
+- Run Telegram Desktop, not physical phones — it's a standalone app; her phone is
+never required to build or demo this.
+- Personas without a second phone number: use the builder's own Telegram account as
+"mom" (DM the bot from it) and route guardian notifications to a separate Telegram
+group/channel under the same account for the "son" view. Two windows, two personas,
+zero extra SIMs. Only get a second phone-verified account (spare SIM/e-SIM/borrowed
+number) if there's time to spare — it's a nicer story but not required to demo the
+interaction pattern.
+- Recording setup: capture the whole desktop (both windows) plus system audio with
+QuickTime or OBS, so the bot's Hindi TTS read-back is captured cleanly rather than
+filmed off a phone speaker.
+- Echo gotcha: the confirmation logic ignores audio arriving implausibly soon after
+TTS playback (the TV/echo guard). If the bot's own voice-note audio leaks into a live
+mic while recording, it can trip the same guard mid-demo. Wear headphones, or mute the
+mic during TTS playback and un-mute right after, to keep the recording clean.
+- Keep this recorded run as the disclosed fallback if live conditions (venue Wi-Fi,
+PA echo, ASR latency) break the loop on stage — say "recorded fallback" openly rather
+than stalling.
+
+## Known limitations (acknowledged, deferred past hackathon)
+- No speaker authentication: Telegram allowlist + usuals whitelist + caps bound the
+damage, but anyone holding her unlocked phone can order groceries.
+- Voice replay / synthesized-voice attacks, son's-account-compromise flows, COD courier
+disputes: production concerns, out of scope.
+- Guardian visibility is a privacy trade-off; it is used with her explicit consent and
+disclosed plainly ("beta ko har order dikhta hai").
+- WhatsApp is the production target; Telegram is the hackathon vehicle.
+
+## Non-goals (hackathon scope)
+- No general chat/companionship features.
+- No payment collection from her directly; COD or son-pays only.
+- No learning of new usuals from single unreviewed orders (only from explicitly
+reviewed, delivered orders).
+
+
+======================================================================
+FILE 2/2: CODEX_REDTEAM.md
+======================================================================
+
+# Dadi-Cart Adversarial Red-Team
+
+## Executive verdict
+
+Dadi-Cart's reassuring loop — speak, hear a read-back, say "haan," receive groceries —
+conceals a dangerous distributed state machine. The person least able to inspect and
+repair errors must trust ASR, SKU resolution, inventory, checkout, Telegram, and a
+remote guardian simultaneously.
+
+A spoken "haan" authenticates neither speaker nor intent. It may also confirm a cart
+different from the one eventually ordered.
+
+For a hackathon, this should be presented as a constrained assisted-ordering prototype,
+not autonomous commerce. Without transaction-bound confirmation, idempotency,
+final-price validation, sender restrictions, and a conspicuous cancellation path, it can
+cause real financial and safety harm.
+
+## 1. Elder-UX failures
+
+1. Press-and-hold is not learned once — High
+2. Telegram is itself an inaccessible app UI — High
+3. Silence produces retries and duplicate carts — High
+4. Long audio read-backs are not reviewable — Critical
+5. Hearing and environmental conditions undermine consent — High
+6. There is no reliable undo — Critical
+7. "Usuals" override today's intention — High
+8. Bot Hindi does not match her Hindi — Medium
+9. Guardian notification is mistaken for recovery — Critical
+
+## 2. Speech, NLU, and dialog failures
+
+10. Quantity and unit ambiguity — Critical
+11. Hinglish and brand homophones — High
+12. Mixed affirmation and negation — Critical
+13. Mid-sentence correction — High
+14. Referential corrections lack stable targets — High
+15. TV audio or another person says "haan" — Critical
+16. Voice notes finish processing out of order — Critical
+17. Concrete utterances that should fail closed — High. Killer utterances that break
+naive parsing (now the seed of TEST_UTTERANCES.yaml):
+- "Do Amul doodh, ek litre wale." (two packs or two litres?)
+- "Chaar nahi yaar, do." (correction + filler word)
+- "Namak mat bhejna." (negative item request)
+- "Bas doodh, aur kuchh nahi." (scope-limiting negation)
+- "Paanch sau gram ke do." (pack arithmetic)
+- "Kal wala phir se, lekin tel nahi." (history reference + exclusion)
+- "Haan theek — ruk, address doosra hai." (confirmation + late correction)
+- "Sugar-free biscuit nahi, sugar aur free biscuit." (segmentation ambiguity)
+- "Ek Coke Zero aur zero Coke." (brand/quantity collision)
+- "TV band kar... haan beta... aloo ek kilo." (incidental speech + request)
+- "Do kilo nahi, do packet, jo chhote wale hain." (unit correction, unresolved variant)
+- "Doodh rehne do, matlab doodh rehne do cart mein." ("rehne do" double meaning)
+
+## 3. Safety, identity, and abuse
+
+18. Telegram identity does not identify the speaker — Critical
+19. Voice-call social engineering (scammer coaches her on what to tell the bot) — Critical
+20. Replayed or synthesized confirmation — Critical
+21. Prompt injection through MCP data (malicious product name/review as instructions) — Critical
+22. The son's account is a master key — Critical
+23. Hackathon logging leaks sensitive information — Critical
+24. Guardian surveillance can itself cause harm (privacy/coercion trade-off) — Medium
+
+## 4. Money and fulfillment failures
+
+25. Duplicate checkout after timeout — Critical
+26. Rs 500 threshold gaming (many small orders stack into large exposure) — Critical
+27. Substitution invalidates confirmation — Critical
+28. Checkout fees make the read-back false — High
+29. COD is unavailable or operationally unsafe — High
+30. Saved SKU changes underneath the usual — High
+31. Failed orders corrupt preference learning — Medium
+
+## 5. Platform and dependency risks
+
+32. Zepto MCP may not support the promised product end-to-end — Critical
+33. OAuth expires at the worst moment — High
+34. Telegram creates stale and duplicate actions — High
+35. ASR/TTS degradation is normal, not exceptional — High
+36. External and internal state are non-atomic — Critical
+
+## 6. Hackathon demo-day risks
+
+37. One unscripted request exposes a staged prototype — High
+38. Venue conditions destroy the voice loop — High
+39. The demo places a real order at the mother's address — Critical
+40. Personal data appears on the projector — High
+41. Judges challenge unsupported claims — High
+42. Free-tier dependencies fail after rehearsal — High
+
+## Explicit attack on the five original assumptions
+
+1. "She can operate Telegram voice notes after being shown once." — Unsupported and
+likely false.
+2. "ASR on elderly Hindi is accurate enough with usuals." — Dangerous inversion; usuals
+can make wrong guesses more confident.
+3. "Zepto MCP checkout works reliably end-to-end with COD." — Existential dependency,
+unverified.
+4. "Read-back plus 'haan' prevents wrong orders." — False. "Haan" is neither
+authentication nor transaction-bound consent.
+5. "Guardian notifications make failures recoverable." — False. A notification is
+asynchronous observation, not prevention or recovery.
+
+## The three attacks most likely to sink the product
+
+1. Wrong or duplicate orders caused by ambiguous speech plus non-idempotent
+asynchronous state — this will occur during ordinary use, not just malicious testing.
+2. Zepto MCP cannot reliably deliver the promised checkout with COD, stable OAuth,
+accurate final quotes, and cancellation.
+3. A stale, ambiguous, replayed, or incidental "haan" approves an order.
+
+## Single riskiest assumption
+
+"The spoken read-back + 'haan' confirmation prevents wrong orders."
+
+It concentrates the product's UX, authentication, safety, and liability story into one
+Hindi token. It fails even when every component works as designed. The minimum credible
+replacement (now built into v0.2 above): a constrained and versioned final quote,
+transaction-bound confirmation, anomaly-based guardian approval, idempotent checkout,
+and a short cancellation window.
