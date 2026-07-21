@@ -141,9 +141,11 @@ even when their mocked fee is zero.
 
 ## Known v0 limitations
 
-- The v1 branch proves live Zepto search, availability and price only; Telegram still uses the fixed
-  v0 catalog and mocked quote/order path.
-- No live Zepto quote, cart mutation, checkout, payment or fulfillment is enabled.
+- The v1 branch proves live Zepto search, exact-pack resolution, reversible cart mutation, and a
+  `confirmOrder=false` preview; Telegram still uses the fixed v0 catalog and mocked quote/order path.
+- Checkout remains disabled because Zepto's payment-method and preview responses contradicted each
+  other about COD, and the preview did not expose a stable quote ID or freshness contract.
+- No real Zepto order, payment or fulfillment is enabled.
 - One user, one active cart and one Python polling process.
 - Telegram allowlisting does not authenticate the physical speaker.
 - Guardian and Mum roles are simulated through two bots on one disclosed Telegram account.

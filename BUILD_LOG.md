@@ -676,3 +676,47 @@ usual-resolution smoke test selected the 1 L tetra pack at Rs 77.00.
 Next bounded step: verify whether Zepto can produce a fee-complete, address-specific preview with COD
 availability while `confirmOrder` is false. This requires an explicitly approved temporary Zepto cart
 mutation; no order-placement test should occur until that preview contract is understood.
+
+## v1.0a Step 4 - Isolated write authentication and safe order preview
+
+A fresh-context investigation showed that the earlier `invalid_grant` did not mean Zepto rejected
+write access. The failure came from local OAuth state: concurrent or stale `mcp-remote` processes on
+Windows can share and overwrite the PKCE verifier used during the browser/OTP flow. Authentication
+succeeded when one client process used a dedicated `MCP_REMOTE_CONFIG_DIR`, requested
+`tools:read tools:write`, and was allowed to complete without another bridge process.
+
+The original read-only credential profile was restored unchanged. The isolated read/write profile is
+stored outside the repository. No OTP, access token, refresh token, verifier, callback URL, saved
+address, or account identifier was written to tracked files or printed in the recorded result.
+
+The second issue was the test client. Separate Inspector CLI calls did not preserve the same MCP
+transport session, and its command-line encoding did not deliver the `cartItems` array as Zepto
+expected. A single Streamable HTTP MCP session, with the real JSON array passed directly, fixed the
+problem.
+
+Live capability probe, performed only after explicit approval:
+
+1. Selected the already approved saved address and searched for the exact Amul Taaza 1 L usual.
+2. Added exactly one `Amul Taaza Homogenised Toned Milk (Tetra Pack)` at Rs 77.00.
+3. Verified the live Zepto cart contained exactly that one item.
+4. Called `create_order` only with `confirmOrder=false`.
+5. Received a preview for Rs 107.00: Rs 77.00 item price plus Rs 30.00 delivery fee.
+6. Verified the response was a preview, was deliverable, required confirmation, and did not change
+   the latest order in order history.
+7. Removed the test item in the same authenticated session and verified the Zepto cart was empty.
+
+`confirmOrder=true` was never sent. No order was placed, no payment was initiated, and the live cart
+was returned to its original empty state.
+
+The probe exposed two checkout blockers:
+
+- `get_payment_methods` said online payment was available and COD was unavailable for this order,
+  while the `create_order(confirmOrder=false)` preview selected `COD`. Dadi-Cart must fail closed and
+  cannot treat either response alone as proof that COD is available.
+- The preview exposed no stable quote ID, expiry/freshness contract, or delivery ETA. Its structured
+  subtotal, packaging fee, taxes, and discount fields were null even though the item price, delivery
+  fee, and total reconciled arithmetically.
+
+Conclusion: Zepto MCP read/write authentication, real cart mutation, and a non-ordering order preview
+are proven. A safe production adapter and a reconciled, freshness-bound payment/quote contract remain
+required before any real checkout can be enabled.
