@@ -23,6 +23,7 @@ from dadi_cart.quote import (
     QuoteSnapshot,
 )
 from dadi_cart.tts import SpeechSynthesisResult
+from dadi_cart.swiggy_preview import SwiggyLivePreview, SwiggyPreviewError
 
 
 class FakeMessage:
@@ -112,11 +113,13 @@ class FakeCartParser:
         clarify: bool = False,
         confirmation_amount_paise: int | None = None,
         session_action: ActionType | None = None,
+        single_milk: bool = False,
     ) -> None:
         self.events = events
         self.clarify = clarify
         self.confirmation_amount_paise = confirmation_amount_paise
         self.session_action = session_action
+        self.single_milk = single_milk
         self.transcript: str | None = None
 
     def parse(self, transcript: str) -> ParseResult:
@@ -147,6 +150,17 @@ class FakeCartParser:
         if self.session_action is not None:
             return ParseResult(
                 actions=[CartAction(type=self.session_action)],
+                needs_clarification=False,
+            )
+        if self.single_milk:
+            return ParseResult(
+                actions=[
+                    CartAction(
+                        type=ActionType.ADD,
+                        product_id="amul_taaza_1l",
+                        quantity=1,
+                    )
+                ],
                 needs_clarification=False,
             )
         return ParseResult(
@@ -328,6 +342,43 @@ class FakeSpeechSynthesizer:
         return SpeechSynthesisResult(elapsed_seconds=0.4)
 
 
+class FakeSwiggyPreviewService:
+    def __init__(
+        self,
+        events: list[str],
+        *,
+        error: SwiggyPreviewError | None = None,
+    ) -> None:
+        self.events = events
+        self.error = error
+        self.calls = 0
+
+    def prepare_and_clear(
+        self, product_id: str, quantity: int
+    ) -> SwiggyLivePreview:
+        self.calls += 1
+        self.events.append("swiggy_preview")
+        assert (product_id, quantity) == ("amul_taaza_1l", 1)
+        if self.error is not None:
+            raise self.error
+        return SwiggyLivePreview(
+            product_id=product_id,
+            display_name="Amul Taaza Toned Milk 1 ltr",
+            pack_size="1 ltr",
+            quantity=1,
+            unit_price_paise=7700,
+            line_total_paise=7700,
+            bill_lines=(
+                ("Item Total", 7700),
+                ("Handling Fee", 1200),
+                ("Delivery Partner Fee", 3000),
+            ),
+            payable_total_paise=14_800,
+            cod_display_name="Pay on delivery",
+            cart_cleared=True,
+        )
+
+
 class FakeMockOrderStore:
     def __init__(self, events: list[str]) -> None:
         self.events = events
@@ -444,6 +495,8 @@ def _objects(
     fail_on_reply_number: int | None = None,
     fail_on_voice: bool = False,
     fail_guardian: bool = False,
+    single_milk: bool = False,
+    swiggy_preview_service: FakeSwiggyPreviewService | None = None,
 ) -> tuple[
     object,
     object,
@@ -468,6 +521,7 @@ def _objects(
         clarify=clarify,
         confirmation_amount_paise=confirmation_amount_paise,
         session_action=session_action,
+        single_milk=single_milk,
     )
     cart_store = FakeCartStore(events)
     quote_store = FakeQuoteStore(events)
@@ -491,6 +545,7 @@ def _objects(
             "order_store": order_store,
             "guardian_notifier": guardian_notifier,
             "speech_synthesizer": synthesizer,
+            "swiggy_preview_service": swiggy_preview_service,
         },
     )
     return (
@@ -851,3 +906,86 @@ def test_voice_delivery_failure_never_presents_quote(
     assert "कोट सक्रिय नहीं हुआ" in message.replies[-1]
     assert synthesizer.output_path is not None
     assert not synthesizer.output_path.exists()
+
+
+def test_exact_one_milk_request_uses_live_swiggy_preview_without_mock_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service_events: list[str] = []
+    service = FakeSwiggyPreviewService(service_events)
+    (
+        update,
+        context,
+        _,
+        message,
+        _,
+        _,
+        cart_store,
+        quote_store,
+        synthesizer,
+    ) = _objects(
+        12345,
+        single_milk=True,
+        transcript="एक लीटर अमूल ताज़ा दूध भेज दो",
+        swiggy_preview_service=service,
+    )
+
+    def fake_convert(source: Path, destination: Path) -> None:
+        destination.write_bytes(b"fake wav")
+
+    monkeypatch.setattr(
+        "dadi_cart.telegram_bot.convert_telegram_voice_to_wav", fake_convert
+    )
+    asyncio.run(handle_voice(update, context))
+
+    assert service.calls == 1
+    assert service_events == ["swiggy_preview"]
+    assert cart_store.calls == 0
+    assert quote_store.calls == 0
+    assert quote_store.presentation_calls == 0
+    assert synthesizer.calls == 0
+    assert message.voice_replies == 0
+    assert "LIVE SWIGGY PREVIEW" in message.replies[-1]
+    assert "₹148" in message.replies[-1]
+    assert "Pay on delivery" in message.replies[-1]
+    assert "checkout जुड़ा नहीं है" in message.replies[-1]
+
+
+def test_live_swiggy_cleanup_uncertainty_tells_user_to_check_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = FakeSwiggyPreviewService(
+        [],
+        error=SwiggyPreviewError(
+            "cleanup could not be verified", cleanup_uncertain=True
+        ),
+    )
+    (
+        update,
+        context,
+        _,
+        message,
+        _,
+        _,
+        cart_store,
+        quote_store,
+        synthesizer,
+    ) = _objects(
+        12345,
+        single_milk=True,
+        swiggy_preview_service=service,
+    )
+
+    def fake_convert(source: Path, destination: Path) -> None:
+        destination.write_bytes(b"fake wav")
+
+    monkeypatch.setattr(
+        "dadi_cart.telegram_bot.convert_telegram_voice_to_wav", fake_convert
+    )
+    asyncio.run(handle_voice(update, context))
+
+    assert cart_store.calls == 0
+    assert quote_store.calls == 0
+    assert synthesizer.calls == 0
+    assert "Swiggy app में cart देखें" in message.replies[-1]
+    assert "कोई checkout या order नहीं किया गया" in message.replies[-1]

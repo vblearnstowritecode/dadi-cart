@@ -834,3 +834,56 @@ mutation occurred.
 
 Next bounded step: connect a one-item Swiggy live-cart/fee/COD preparation path to the Telegram
 journey while leaving both exact-total acceptance and real checkout disconnected.
+
+## v1.0a Step 8 - Feature-gated Telegram live preview
+
+Implemented a deliberately narrow Telegram-to-Swiggy preparation branch:
+
+```text
+one validated add action: amul_taaza_1l x 1
+  -> temporary persistent Swiggy session
+  -> require uniquely selected saved-address label and initially empty external cart
+  -> resolve exact in-stock usual
+  -> replace cart with exactly one live SKU
+  -> authoritative cart items, bill lines, total, and COD check
+  -> clear and re-read external cart
+  -> Telegram text preview only after verified cleanup
+```
+
+Safety boundaries:
+
+- The branch is disabled by default and requires `DADI_CART_SWIGGY_LIVE_PREVIEW=true`, an explicit
+  saved-address label, and the isolated MCP credential directory.
+- Only one `add amul_taaza_1l quantity 1` action is eligible. Multiple items, other products,
+  corrections, confirmations, cancellation, repeat-last, and clarifications remain on v0.
+- The live branch does not call the SQLite cart/quote stores, TTS, confirmation handling, guardian
+  notification, order history, payment, tracking, or checkout.
+- A nonempty pre-existing Swiggy cart aborts without mutation.
+- Once cart mutation is attempted, cleanup runs in `finally` after success, COD unavailability,
+  response mismatch, or MCP failure. Telegram renders a live preview only after cleanup is verified.
+- If cleanup cannot be verified, Telegram tells the user to inspect the Swiggy app and does not imply
+  the cart is empty. No checkout or order tool is available to this code path.
+
+The deterministic live-preview text discloses that no order occurred, shows the live item, every
+sanitized bill line, exact total, and COD availability, and states that the temporary cart was
+cleared and confirmation is not connected.
+
+Offline validation covers successful ordering of operations, pre-existing-cart rejection, COD
+unavailability with cleanup, unexpected item cleanup, cleanup uncertainty, unsupported products and
+quantities, uncleared-preview rendering rejection, exact Telegram routing, and no v0 quote/TTS calls.
+
+Live Telegram validation passed using the Hindi voice request
+`एक लीटर अमूल ताज़ा दूध भेज दो।`:
+
+- Telegram selected the Swiggy branch (`swiggy_live_previewed=True`) and did not present the v0
+  quote (`quote_presented=False`).
+- The reply showed the exact live item and Rs 148 total, including the live fee breakdown, and COD
+  availability. The user confirmed the preview was correct.
+- Processing completed in 19.90 seconds: acknowledgement 0.79s, download 1.42s, audio conversion
+  1.44s, transcription 4.56s, and command parsing 3.60s. TTS was deliberately skipped.
+- A separate read-only MCP check after the reply confirmed the external Swiggy cart had zero items
+  and zero payable total.
+- No checkout, order, or payment action occurred.
+
+This validates the bounded v1 preparation loop. The next step is a separately approved design for
+confirmation and real COD checkout; neither is connected yet.

@@ -15,7 +15,7 @@ from dadi_cart.cart_store import CartEditRejected, CartStore
 from dadi_cart.config import Settings
 from dadi_cart.guardian import GuardianNotifier
 from dadi_cart.parser import CartParser
-from dadi_cart.models import ActionType
+from dadi_cart.models import ActionType, ParseResult
 from dadi_cart.order_store import MockOrderStore
 from dadi_cart.precheck import is_bare_affirmation, is_confirmation_like_utterance
 from dadi_cart.quote import ConfirmationOutcome
@@ -31,6 +31,11 @@ from dadi_cart.render import (
     render_saved_cart,
 )
 from dadi_cart.speech import SpeechTranscriber
+from dadi_cart.swiggy_preview import (
+    SwiggyLivePreviewService,
+    SwiggyPreviewError,
+    render_live_swiggy_preview,
+)
 from dadi_cart.tts import SpeechSynthesizer, build_hindi_quote_script
 
 
@@ -50,6 +55,21 @@ def _is_allowed(update: Update, allowed_chat_id: int) -> bool:
         and chat.type == ChatType.PRIVATE
         and chat.id == allowed_chat_id
         and user.id == allowed_chat_id
+    )
+
+
+def _is_live_swiggy_preview_request(
+    parse_result: ParseResult, service: object | None
+) -> bool:
+    if service is None or parse_result.needs_clarification:
+        return False
+    if len(parse_result.actions) != 1:
+        return False
+    action = parse_result.actions[0]
+    return (
+        action.type is ActionType.ADD
+        and action.product_id == "amul_taaza_1l"
+        and action.quantity == 1
     )
 
 
@@ -92,6 +112,7 @@ async def handle_voice(
     cancellation_saved = False
     voice_delivered = False
     quote_presented = False
+    swiggy_live_previewed = False
     tts_seconds = 0.0
 
     try:
@@ -170,7 +191,35 @@ async def handle_voice(
                     if update_id is not None
                     else None
                 )
-                if parse_result.actions[0].type is ActionType.CONFIRM:
+                swiggy_preview_service = context.bot_data.get(
+                    "swiggy_preview_service"
+                )
+                if _is_live_swiggy_preview_request(
+                    parse_result, swiggy_preview_service
+                ):
+                    try:
+                        live_preview = await asyncio.to_thread(
+                            swiggy_preview_service.prepare_and_clear,
+                            "amul_taaza_1l",
+                            1,
+                        )
+                        interpretation = render_live_swiggy_preview(live_preview)
+                        swiggy_live_previewed = True
+                    except SwiggyPreviewError as exc:
+                        logger.warning("Swiggy live preview failed safely: %s", exc)
+                        if exc.cleanup_uncertain:
+                            interpretation = (
+                                "LIVE SWIGGY PREVIEW नहीं बन पाया।\n"
+                                "Swiggy cart खाली है या नहीं, यह जाँचा नहीं जा सका। "
+                                "कृपया Swiggy app में cart देखें।\n"
+                                "कोई checkout या order नहीं किया गया।"
+                            )
+                        else:
+                            interpretation = (
+                                "LIVE SWIGGY PREVIEW अभी नहीं बन पाया।\n"
+                                "कोई checkout, order या payment नहीं किया गया।"
+                            )
+                elif parse_result.actions[0].type is ActionType.CONFIRM:
                     message_id = getattr(message, "message_id", None)
                     received_at = getattr(message, "date", None)
                     amount_paise = parse_result.actions[0].confirmation_amount_paise
@@ -365,7 +414,7 @@ async def handle_voice(
             logger.info(
                 "Voice note processed: ack=%.2fs download=%.2fs convert=%.2fs "
                 "stt=%.2fs parse=%.2fs tts=%.2fs total=%.2fs clarification=%s "
-                "quote_presented=%s",
+                "quote_presented=%s swiggy_live_previewed=%s",
                 acknowledgement_seconds,
                 download_seconds,
                 conversion_seconds,
@@ -375,6 +424,7 @@ async def handle_voice(
                 total_seconds,
                 parse_result.needs_clarification,
                 quote_to_present is not None,
+                swiggy_live_previewed,
             )
     except Exception:
         if durable_edit:
@@ -417,6 +467,7 @@ def build_application(
     order_store: MockOrderStore | None = None,
     guardian_notifier: GuardianNotifier | None = None,
     speech_synthesizer: SpeechSynthesizer | None = None,
+    swiggy_preview_service: SwiggyLivePreviewService | None = None,
     database_path: str | Path | None = None,
 ) -> Application:
     application = Application.builder().token(settings.telegram_bot_token).build()
@@ -446,6 +497,18 @@ def build_application(
     application.bot_data["speech_synthesizer"] = (
         speech_synthesizer or SpeechSynthesizer(api_key=settings.openai_api_key)
     )
+    if settings.swiggy_live_preview_enabled:
+        if settings.swiggy_address_label is None:
+            raise ValueError("Swiggy address label is required for live preview")
+        application.bot_data["swiggy_preview_service"] = (
+            swiggy_preview_service
+            or SwiggyLivePreviewService(
+                address_label=settings.swiggy_address_label,
+                auth_dir=settings.swiggy_mcp_auth_dir,
+            )
+        )
+    else:
+        application.bot_data["swiggy_preview_service"] = None
     application.add_handler(CommandHandler("start", handle_start))
     application.add_handler(MessageHandler(filters.VOICE, handle_voice))
     return application

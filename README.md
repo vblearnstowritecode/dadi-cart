@@ -127,10 +127,25 @@ credential directory. The command opens one persistent MCP session and can only 
 address labels, inspect the current cart, and search products. It cannot change the cart, inspect
 history, call checkout, place an order, or initiate payment.
 
+To enable the deliberately narrow Telegram live-preview branch:
+
+```dotenv
+DADI_CART_SWIGGY_LIVE_PREVIEW=true
+DADI_CART_SWIGGY_ADDRESS_LABEL=Naya Ghar
+DADI_CART_SWIGGY_MCP_AUTH_DIR=...
+```
+
+When enabled, exactly one validated `add amul_taaza_1l quantity 1` action uses Swiggy. The service
+requires an initially empty external cart, builds and validates the one-item live cart, checks COD,
+captures the fee-complete total, clears and rechecks the cart, and only then renders the Telegram
+preview. It does not save a v0 quote, generate confirmation TTS, accept a total, or expose checkout.
+All other voice actions continue through the frozen v0 mock path.
+
 The first approved Swiggy usual, `amul_taaza_1l`, resolves only the exact in-stock
 `Amul Taaza Toned Milk` single 1-litre pack. A live reversible test produced a fee-complete
-Rs 148.00 cart with COD available, then cleared and verified the cart. Telegram still uses the v0
-fixed catalog and mock quote; this live path is not connected to confirmation or checkout.
+Rs 148.00 cart with COD available, then cleared and verified the cart. The feature-gated Telegram
+branch displayed that temporary live preview successfully from a Hindi voice note; a follow-up MCP
+read confirmed the external cart was empty. It is not connected to confirmation or checkout.
 
 ## Fixed v0 catalog
 
