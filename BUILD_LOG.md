@@ -756,3 +756,46 @@ be checked again on every real cart immediately before Dadi-Cart reads back the 
 
 Provider decision: build the v1 COD path against Swiggy Instamart. Keep Zepto checkout disabled unless
 its payment-method and COD-preview contradiction is resolved. No real checkout is enabled yet.
+
+## v1.0a Step 6 - Persistent Swiggy MCP client boundary
+
+Implemented `src/dadi_cart/swiggy.py` as the production foundation for the selected COD provider:
+
+- One long-lived `mcp-remote` stdio bridge carries all calls to Swiggy's Streamable HTTP endpoint,
+  preserving the authenticated transport session that Instamart cart operations require.
+- OAuth material remains in an isolated user-local credential directory selected by
+  `DADI_CART_SWIGGY_MCP_AUTH_DIR`; Dadi-Cart never reads or logs token contents.
+- The hard allowlist contains only saved-address listing, product search, cart replacement, cart
+  review, payment-option discovery, and cart clearing.
+- `checkout`, order/history, tracking, address mutation, and support-report tools are inaccessible.
+- Only sanitized address labels/IDs, live SKU IDs, names, packs, display prices, cart items, bounded
+  fee lines, payable total, and enabled payment codes cross the MCP boundary.
+- Cart requests are bounded to five lines and five units per line. Duplicate live SKUs, unsafe text,
+  malformed responses, unknown errors, missing totals, and unverified cleanup fail closed.
+- Every successful cart replacement is followed by an authoritative `get_cart`; every clear is
+  followed by an empty-cart verification.
+- Windows process-tree cleanup prevents a timed-out bridge from being left in the background.
+
+Added `scripts/smoke_swiggy_read.py`, which exposes only sanitized address labels, current cart state,
+and optional product search. It has no mutating or checkout path.
+
+Validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 152 passed
+
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+# passed
+```
+
+A live read-only smoke test reused the authenticated isolated profile through the new transport:
+
+- Eight saved address labels were sanitized successfully; no address line, phone number, or ID was
+  printed.
+- `get_cart` verified the Instamart cart remained empty with zero payable total.
+- An address-specific search for `Amul Taaza milk` returned 39 validated variants.
+- No cart mutation, payment, order, history, or checkout tool was called.
+
+Next bounded step: resolve one approved Dadi-Cart usual to exactly one Swiggy SKU/pack, then validate
+cart replacement and fee/COD parsing live while keeping checkout inaccessible.

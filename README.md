@@ -115,6 +115,18 @@ Zepto's documented `mcp-remote` bridge and stored outside the repository. It can
 change the Zepto cart, inspect payment methods or place an order. The approved milk usual resolves
 only when brand/name, exact 1 L pack and positive stock identify exactly one result.
 
+Authenticated Swiggy Instamart read-only smoke test:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\smoke_swiggy_read.py
+.\.venv\Scripts\python.exe scripts\smoke_swiggy_read.py "Amul Taaza milk" --address-label "Naya Ghar"
+```
+
+Set `DADI_CART_SWIGGY_MCP_AUTH_DIR` in `.env` to the isolated authenticated `mcp-remote`
+credential directory. The command opens one persistent MCP session and can only list sanitized
+address labels, inspect the current cart, and search products. It cannot change the cart, inspect
+history, call checkout, place an order, or initiate payment.
+
 ## Fixed v0 catalog
 
 v0 resolves only five demo products with fixed, tax-inclusive prices:
@@ -137,6 +149,7 @@ even when their mocked fee is zero.
 - `src/dadi_cart/order_store.py` — immutable mock orders and delivery audit
 - `src/dadi_cart/tts.py` — deterministic Hindi quote script and TTS adapter
 - `src/dadi_cart/zepto.py` — strict read-only Zepto product-search boundary
+- `src/dadi_cart/swiggy.py` — persistent allowlisted Swiggy catalog/cart/COD boundary
 - `tests/` — deterministic safety, state, replay and delivery coverage
 
 ## Known v0 limitations
