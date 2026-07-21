@@ -799,3 +799,38 @@ A live read-only smoke test reused the authenticated isolated profile through th
 
 Next bounded step: resolve one approved Dadi-Cart usual to exactly one Swiggy SKU/pack, then validate
 cart replacement and fee/COD parsing live while keeping checkout inaccessible.
+
+## v1.0a Step 7 - First Swiggy usual and live COD cart
+
+Added the first explicit Swiggy usual mapping, `amul_taaza_1l`:
+
+- Search phrase: `Amul Taaza Milk 1L`.
+- Exact normalized product name: `Amul Taaza Toned Milk`.
+- Exact single-pack size: `1 ltr`, `1 l`, or `1000 ml`; multipacks do not match.
+- The address-specific search result must expose `isInStockAndAvailable=true`.
+- Zero matches, multiple matches, unknown stock, a renamed product, a different milk, and an
+  unapproved local product ID all fail closed before cart mutation.
+
+The live search returned another distinct single-litre Amul Taaza product plus several multipacks.
+The stricter mapping correctly selected only `Amul Taaza Toned Milk`, `1 ltr`, Rs 77.00, in stock.
+
+The first live cart read exposed Swiggy's actual non-empty response shape: item name and price use
+`itemName` and `discountedFinalPrice`, while bill lines are nested under
+`billBreakdown.lineItems`. The sanitizer was updated and covered with regression tests before the
+final probe.
+
+Final reversible Naya Ghar probe through one persistent session:
+
+- Cart contained exactly one mapped milk, quantity one, unit and line price Rs 77.00.
+- Bill lines were Item Total Rs 77.00, Handling Fee Rs 12.00, Small Cart Fee Rs 20.00,
+  Delivery Partner Fee Rs 30.00, and GST and Charges Rs 9.00.
+- The authoritative payable total was Rs 148.00.
+- `get_payment_options` returned COD available with display name `Pay on delivery` and payment code
+  `Cash`. It also advertised UPI, but no online-payment path was tested or invoked.
+- `clear_cart` ran exactly once after the probe; the final cart had zero items and zero total.
+
+`checkout` remained outside the client's allowlist. No order, payment, history, tracking, or address
+mutation occurred.
+
+Next bounded step: connect a one-item Swiggy live-cart/fee/COD preparation path to the Telegram
+journey while leaving both exact-total acceptance and real checkout disconnected.

@@ -54,6 +54,7 @@ def _cart(*, empty: bool = False) -> dict[str, Any]:
                 "name": "Amul Taaza Milky Milk",
                 "quantity": 1,
                 "packSize": "500 ml",
+                "discountedFinalPrice": 30,
                 "phone": "must not survive",
             }
         ],
@@ -161,6 +162,8 @@ def test_replace_cart_uses_live_ids_then_reads_authoritative_cart() -> None:
         "name": "Amul Taaza Milky Milk",
         "quantity": 1,
         "pack_size": "500 ml",
+        "unit_price_paise": 3000,
+        "line_total_paise": 3000,
     }
 
 
@@ -316,6 +319,7 @@ def test_live_address_and_price_shapes_are_reduced_to_safe_fields() -> None:
                                         "offerPrice": 30,
                                         "internal": "discard",
                                     },
+                                    "isInStockAndAvailable": True,
                                 }
                             ],
                         }
@@ -332,6 +336,94 @@ def test_live_address_and_price_shapes_are_reduced_to_safe_fields() -> None:
         "label": "Naya Ghar",
     }
     assert products.variants[0].price_display == "Rs 30"
+    assert products.variants[0].in_stock is True
+
+
+def test_approved_usual_resolves_exact_name_pack_and_stock() -> None:
+    transport = FakeTransport(
+        {
+            "search_products": _result(
+                {
+                    "products": [
+                        {
+                            "displayName": "Amul Taaza Milk 1 Ltr",
+                            "spinId": "other-spin",
+                            "skuId": "other-sku",
+                            "quantityDescription": "1 ltr",
+                            "isInStockAndAvailable": True,
+                        },
+                        {
+                            "displayName": "Amul Taaza Toned Milk",
+                            "spinId": "exact-spin",
+                            "skuId": "exact-sku",
+                            "quantityDescription": "1 ltr",
+                            "isInStockAndAvailable": True,
+                        },
+                        {
+                            "displayName": "Amul Taaza Toned Milk",
+                            "spinId": "multi-spin",
+                            "skuId": "multi-sku",
+                            "quantityDescription": "1 ltr x 4",
+                            "isInStockAndAvailable": True,
+                        },
+                    ]
+                }
+            )
+        }
+    )
+    with SwiggyInstamartClient(transport_factory=lambda: transport) as client:
+        variant = client.resolve_usual("addr-3", "amul_taaza_1l")
+    assert variant.spin_id == "exact-spin"
+    assert variant.sku_id == "exact-sku"
+
+
+@pytest.mark.parametrize(
+    "variants",
+    [
+        [
+            {
+                "displayName": "Amul Taaza Toned Milk",
+                "spinId": "out-spin",
+                "skuId": "out-sku",
+                "quantityDescription": "1 ltr",
+                "isInStockAndAvailable": False,
+            }
+        ],
+        [
+            {
+                "displayName": "Amul Taaza Toned Milk",
+                "spinId": "first-spin",
+                "skuId": "first-sku",
+                "quantityDescription": "1 ltr",
+                "isInStockAndAvailable": True,
+            },
+            {
+                "displayName": "Amul Taaza Toned Milk",
+                "spinId": "second-spin",
+                "skuId": "second-sku",
+                "quantityDescription": "1000 ml",
+                "isInStockAndAvailable": True,
+            },
+        ],
+    ],
+)
+def test_usual_resolution_fails_closed_on_no_or_multiple_matches(
+    variants: list[dict[str, object]],
+) -> None:
+    transport = FakeTransport(
+        {"search_products": _result({"products": variants})}
+    )
+    with SwiggyInstamartClient(transport_factory=lambda: transport) as client:
+        with pytest.raises(SwiggyMcpError, match="exactly one in-stock"):
+            client.resolve_usual("addr-3", "amul_taaza_1l")
+
+
+def test_unapproved_usual_never_reaches_swiggy() -> None:
+    transport = FakeTransport({})
+    with SwiggyInstamartClient(transport_factory=lambda: transport) as client:
+        with pytest.raises(SwiggyMcpError, match="no approved live Swiggy mapping"):
+            client.resolve_usual("addr-3", "potato_1kg")
+    assert transport.calls == []
 
 
 def test_clear_cart_rechecks_empty_state() -> None:

@@ -127,6 +127,11 @@ credential directory. The command opens one persistent MCP session and can only 
 address labels, inspect the current cart, and search products. It cannot change the cart, inspect
 history, call checkout, place an order, or initiate payment.
 
+The first approved Swiggy usual, `amul_taaza_1l`, resolves only the exact in-stock
+`Amul Taaza Toned Milk` single 1-litre pack. A live reversible test produced a fee-complete
+Rs 148.00 cart with COD available, then cleared and verified the cart. Telegram still uses the v0
+fixed catalog and mock quote; this live path is not connected to confirmation or checkout.
+
 ## Fixed v0 catalog
 
 v0 resolves only five demo products with fixed, tax-inclusive prices:

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 import os
 from pathlib import Path
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -75,13 +77,15 @@ class SwiggyCartItem(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     quantity: StrictInt = Field(ge=1, le=100)
     pack_size: str | None = Field(default=None, max_length=100)
+    unit_price_paise: StrictInt = Field(gt=0, le=10_000_000)
+    line_total_paise: StrictInt = Field(gt=0, le=10_000_000)
 
 
 class SwiggyFeeLine(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     label: str = Field(min_length=1, max_length=100)
-    amount_paise: StrictInt = Field(ge=0, le=10_000_000)
+    amount_paise: StrictInt = Field(ge=-10_000_000, le=10_000_000)
 
 
 class SwiggyCartSnapshot(BaseModel):
@@ -103,6 +107,28 @@ class SwiggyPaymentOptions(BaseModel):
     cod_available: StrictBool
     cod_display_name: str | None = Field(default=None, max_length=100)
     enabled_codes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SwiggyUsual:
+    """One explicit local usual mapped to a constrained live Swiggy search."""
+
+    product_id: str
+    query: str
+    exact_normalized_name: str
+    pack_size_pattern: re.Pattern[str]
+
+
+SWIGGY_USUALS = {
+    "amul_taaza_1l": SwiggyUsual(
+        product_id="amul_taaza_1l",
+        query="Amul Taaza Milk 1L",
+        exact_normalized_name="amul taaza toned milk",
+        pack_size_pattern=re.compile(
+            r"(?:1\s*l(?:tr)?|1000\s*ml)", re.IGNORECASE
+        ),
+    )
+}
 
 
 class McpTransport(Protocol):
@@ -401,7 +427,10 @@ class SwiggyInstamartClient(AbstractContextManager["SwiggyInstamartClient"]):
             pack_size = _first_string(record, "packSize", "quantityDescription", "variant")
             price = record.get("price") or record.get("displayPrice") or record.get("priceText")
             price_display = _format_price_display(price)
-            stock_value = record.get("inStock", record.get("available"))
+            stock_value = record.get(
+                "isInStockAndAvailable",
+                record.get("inStock", record.get("available")),
+            )
             in_stock = stock_value if isinstance(stock_value, bool) else None
             try:
                 variant = SwiggyProductVariant(
@@ -418,6 +447,27 @@ class SwiggyInstamartClient(AbstractContextManager["SwiggyInstamartClient"]):
         if not variants:
             raise SwiggyMcpError("Swiggy returned no usable product variants")
         return SwiggySearchResult(query=safe_query, variants=tuple(variants))
+
+    def resolve_usual(self, address_id: str, product_id: str) -> SwiggyProductVariant:
+        """Resolve one approved usual to exactly one in-stock live Swiggy SKU."""
+
+        usual = SWIGGY_USUALS.get(product_id)
+        if usual is None:
+            raise SwiggyMcpError("Product has no approved live Swiggy mapping")
+        result = self.search_products(address_id, usual.query)
+        matches = [
+            variant
+            for variant in result.variants
+            if _normalize_words(variant.name) == usual.exact_normalized_name
+            and variant.pack_size is not None
+            and usual.pack_size_pattern.fullmatch(variant.pack_size.strip())
+            and variant.in_stock is True
+        ]
+        if len(matches) != 1:
+            raise SwiggyMcpError(
+                "Approved usual did not resolve to exactly one in-stock Swiggy SKU"
+            )
+        return matches[0]
 
     def replace_cart(
         self, address_id: str, items: tuple[SwiggyCartRequestItem, ...]
@@ -447,17 +497,42 @@ class SwiggyInstamartClient(AbstractContextManager["SwiggyInstamartClient"]):
         item_records = _find_named_list(payload, ("items", "cartItems"))
         items: list[SwiggyCartItem] = []
         for record in item_records:
-            name = _first_string(record, "name", "displayName", "productName", "title")
+            name = _first_string(
+                record,
+                "name",
+                "itemName",
+                "displayName",
+                "productName",
+                "title",
+            )
             quantity = record.get("quantity", record.get("count"))
             if not name or isinstance(quantity, bool) or not isinstance(quantity, int):
                 continue
             if quantity < 1:
+                continue
+            raw_unit_price = next(
+                (
+                    record[key]
+                    for key in (
+                        "discountedFinalPrice",
+                        "unitPrice",
+                        "offerPrice",
+                        "price",
+                    )
+                    if key in record
+                ),
+                None,
+            )
+            unit_price_paise = _rupees_to_paise(raw_unit_price)
+            if unit_price_paise is None or unit_price_paise <= 0:
                 continue
             try:
                 item = SwiggyCartItem(
                     name=name,
                     quantity=quantity,
                     pack_size=_first_string(record, "packSize", "quantityDescription"),
+                    unit_price_paise=unit_price_paise,
+                    line_total_paise=unit_price_paise * quantity,
                 )
             except ValidationError:
                 continue
@@ -621,6 +696,10 @@ def _validate_query(query: str) -> str:
     return normalized
 
 
+def _normalize_words(value: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", value.lower()))
+
+
 def _walk(value: Any) -> list[Any]:
     found: list[Any] = []
     stack: list[tuple[Any, int]] = [(value, 0)]
@@ -759,7 +838,7 @@ def _format_price_display(value: Any) -> str | None:
 
 def _extract_fee_lines(payload: Any) -> tuple[SwiggyFeeLine, ...]:
     records = _find_named_list(
-        payload, ("fees", "billDetails", "billBreakdown", "charges")
+        payload, ("fees", "lineItems", "billDetails", "billBreakdown", "charges")
     )
     fees: list[SwiggyFeeLine] = []
     seen: set[str] = set()
