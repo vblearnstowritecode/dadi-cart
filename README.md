@@ -10,6 +10,32 @@ available, and routes totals above Rs 500 to a separate Guardian bot for approva
 disabled for the submitted demo: confirmations and Guardian decisions are conspicuously labelled
 dry runs and cannot place a real order.
 
+## How we used Codex and GPT-5.6
+
+### Codex as the development partner
+
+We used Codex throughout the build to turn the initial PRD into small, testable milestones; inspect
+Telegram and MCP logs; implement the Python application; write regression tests; and repeatedly
+verify the Mum, Swiggy and Guardian journeys end to end. Codex also helped simplify the design as
+the demo evolved, document each validated step in `BUILD_LOG.md`, and audit the public repository
+for credentials and private runtime data before release. Codex is part of the development workflow,
+not a hidden actor inside the shopping conversation at runtime.
+
+### GPT-5.6 inside Dadi-Cart
+
+At runtime, `gpt-5.6-sol` is the conversational intent layer. After `gpt-4o-transcribe` converts a
+Hindi/Hinglish voice note to text, GPT-5.6 receives the new transcript together with the active
+session history and relevant preference candidates. The Responses API returns a schema-bound
+`ParseResult`: add, remove, replace, list query, completion, cancellation, confirmation, or a
+clarifying question. We use low reasoning effort because this is a narrow interactive task where
+latency matters.
+
+GPT-5.6 does **not** directly change the list, call Swiggy, calculate money, approve an order, or
+place one. Deterministic Python validates the structured result, owns the SQLite session state,
+resolves Swiggy product IDs, calculates every amount in integer paise, and enforces the Guardian
+threshold. Finally, `gpt-4o-mini-tts` speaks a deterministic response script so the audio and text
+contain the same products, quantities and totals.
+
 ## Working v0 journey
 
 ```text
