@@ -47,6 +47,7 @@ Zepto MCP, COD/guardian-payment and preference-learning work.
 - Windows PowerShell
 - Python 3.11 or newer
 - `ffmpeg` available on `PATH`
+- Node.js with `npx` for the v1 Zepto MCP bridge
 - An OpenAI API key
 - Two Telegram bots created with BotFather:
   - the interactive Dadi Cart bot;
@@ -101,6 +102,19 @@ Optional live GPT parser smoke test (uses the configured API key):
 .\.venv\Scripts\python.exe scripts\smoke_parser.py
 ```
 
+Authenticated Zepto catalog smoke test (read-only):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\smoke_zepto_search.py Amul Taaza Milk 1L
+.\.venv\Scripts\python.exe scripts\smoke_zepto_search.py --usual amul_taaza_1l
+```
+
+This command can invoke only Zepto's `search_products` tool. It validates and retains only product
+ID, variant/store IDs, name, pack size, integer-paise price, MRP and stock. OAuth is handled by
+Zepto's documented `mcp-remote` bridge and stored outside the repository. It cannot view history,
+change the Zepto cart, inspect payment methods or place an order. The approved milk usual resolves
+only when brand/name, exact 1 L pack and positive stock identify exactly one result.
+
 ## Fixed v0 catalog
 
 v0 resolves only five demo products with fixed, tax-inclusive prices:
@@ -122,11 +136,14 @@ even when their mocked fee is zero.
 - `src/dadi_cart/quote_store.py` — immutable quotes and consent attempts
 - `src/dadi_cart/order_store.py` — immutable mock orders and delivery audit
 - `src/dadi_cart/tts.py` — deterministic Hindi quote script and TTS adapter
+- `src/dadi_cart/zepto.py` — strict read-only Zepto product-search boundary
 - `tests/` — deterministic safety, state, replay and delivery coverage
 
 ## Known v0 limitations
 
-- No Zepto MCP, live availability, live price, checkout, payment or fulfillment.
+- The v1 branch proves live Zepto search, availability and price only; Telegram still uses the fixed
+  v0 catalog and mocked quote/order path.
+- No live Zepto quote, cart mutation, checkout, payment or fulfillment is enabled.
 - One user, one active cart and one Python polling process.
 - Telegram allowlisting does not authenticate the physical speaker.
 - Guardian and Mum roles are simulated through two bots on one disclosed Telegram account.

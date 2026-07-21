@@ -631,3 +631,48 @@ No past-order/history tool, cart mutation, payment tool, or order-placement tool
 Next bounded step: build a small Dadi-Cart Zepto client that performs authenticated read-only product
 search through a strict output schema and explicit tool allowlist, then replace one fixed-catalog lookup
 with a live Zepto lookup while leaving quote and checkout disabled.
+
+## v1.0a Step 3 — Read-only Zepto catalog client
+
+Implemented `src/dadi_cart/zepto.py` as a narrow MCP boundary:
+
+- The public API exposes only `search_products`; there is no generic model-selectable tool call.
+- The subprocess command is a fixed argument list with no shell execution.
+- The official bridge and inspector versions are pinned for repeatability.
+- OAuth credentials remain in the bridge's user-local credential store and are never read or logged by
+  Dadi-Cart.
+- Only product ID, variant/store product IDs, name, pack size, integer-paise price/MRP and stock enter
+  the application. Descriptions, reviews, widget metadata and all unknown fields are discarded.
+- Missing IDs, pack size or price, malformed JSON, unsafe counts, invalid prices, server errors and
+  subprocess failures fail closed.
+- A hard timeout terminates the complete Windows subprocess tree rather than leaving an MCP bridge
+  running in the background.
+
+Added `scripts/smoke_zepto_search.py` for a developer-visible live lookup. It prints only sanitized
+catalog fields and uses ASCII currency formatting so Windows PowerShell cannot corrupt the result.
+
+Validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 136 passed
+
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+# passed
+
+.\.venv\Scripts\python.exe scripts\smoke_zepto_search.py Amul Taaza Milk 1L
+# passed against the authenticated `new home` store
+```
+
+The live result included `Amul Taaza Homogenised Toned Milk (Tetra Pack)`, `1 pack (1 L)`,
+Rs 77.00, stock 10. No history, cart, payment or order tool was called.
+
+The first ranked milk result was a 500 ml pouch, not the requested 1 L pack. An explicit usual
+resolver was therefore added for `amul_taaza_1l`. It requires the `amul`, `taaza`, and `milk` name
+tokens, an exact 1 L/1000 ml pack, positive known stock, and exactly one matching live SKU. Wrong
+packs, zero/unknown stock, multiple matches, and unapproved local product IDs fail closed. The live
+usual-resolution smoke test selected the 1 L tetra pack at Rs 77.00.
+
+Next bounded step: verify whether Zepto can produce a fee-complete, address-specific preview with COD
+availability while `confirmOrder` is false. This requires an explicitly approved temporary Zepto cart
+mutation; no order-placement test should occur until that preview contract is understood.
