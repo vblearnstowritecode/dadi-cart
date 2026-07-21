@@ -16,6 +16,80 @@ _QUANTITY_CORRECTION = re.compile(
     rf"\b(?:{_QUANTITIES})\b.*\b(?:nahi|nahin|नहीं)\b.*\b(?:{_QUANTITIES})\b",
     flags=re.IGNORECASE,
 )
+_CART_INTENT_MARKERS = (
+    "doodh",
+    "दूध",
+    "amul",
+    "अमूल",
+    "aloo",
+    "आलू",
+    "potato",
+    "namak",
+    "नमक",
+    "salt",
+    "tel",
+    "तेल",
+    "oil",
+    "biscuit",
+    "बिस्कुट",
+    "parle",
+    "पारले",
+    "packet",
+    "पैकेट",
+    "jod",
+    "जोड़",
+    "hata",
+    "हटा",
+    "badal",
+    "बदल",
+)
+_AMOUNT_MARKERS = (
+    "₹",
+    "rupee",
+    "rupaye",
+    "rupya",
+    "रुपये",
+    "रुपया",
+    "sau",
+    "hundred",
+    "hazaar",
+    "hazar",
+    "सौ",
+    "हज़ार",
+    "हजार",
+)
+
+
+def is_bare_affirmation(transcript: str) -> bool:
+    """Return true only for a short yes/okay with no transaction-specific amount."""
+
+    normalized = re.sub(r"[^\w\s\u0900-\u097f]", " ", transcript.casefold())
+    words = normalized.split()
+    allowed_words = {
+        "haan",
+        "han",
+        "हाँ",
+        "ha",
+        "yes",
+        "theek",
+        "ठीक",
+        "hai",
+        "है",
+        "ji",
+        "जी",
+    }
+    return bool(words) and len(words) <= 3 and all(word in allowed_words for word in words)
+
+
+def is_confirmation_like_utterance(transcript: str) -> bool:
+    """Recognize an amount-like retry without interpreting or accepting its value."""
+
+    normalized = " ".join(transcript.casefold().split())
+    if any(marker in normalized for marker in _CART_INTENT_MARKERS):
+        return False
+    return bool(re.search(r"\d+", normalized)) or any(
+        marker in normalized for marker in _AMOUNT_MARKERS
+    )
 
 
 def forced_clarification(transcript: str) -> ParseResult | None:

@@ -60,7 +60,8 @@ def build_hindi_quote_script(quote: QuoteSnapshot) -> str:
             "भुगतान का तरीका, मॉक कैश ऑन डिलीवरी।",
             f"कुल देय राशि {_rupees(quote.payable_total_paise)}।",
             f"मैं फिर कह रही हूँ। कुल देय राशि {_rupees(quote.payable_total_paise)}।",
-            "यह आज की आवाज़ जाँच है। अभी पुष्टि मत कीजिए।",
+            f"पुष्टि करने के लिए, पाँच मिनट के अंदर कुल देय राशि, "
+            f"{_rupees(quote.payable_total_paise)}, बोलिए। सिर्फ हाँ कहना काफी नहीं है।",
         )
     )
     return " ".join(parts)

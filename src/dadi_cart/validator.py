@@ -66,6 +66,11 @@ def _validate_action(action: CartAction) -> None:
         if action.confirmation_amount_paise is not None:
             raise UnsafeParseError("cancel cannot contain confirmation data")
 
+    elif action.type is ActionType.REPEAT_LAST:
+        _reject_product_payload(action)
+        if action.confirmation_amount_paise is not None:
+            raise UnsafeParseError("repeat_last cannot contain confirmation data")
+
     elif action.type is ActionType.CLARIFY:
         if action.product_id is not None:
             _require_known_product(action.product_id, "product_id")
@@ -98,9 +103,15 @@ def validate_parse_result(result: ParseResult) -> ParseResult:
         if result.clarification_question_hi is not None:
             raise UnsafeParseError("safe result cannot contain a clarification question")
 
-    terminal_types = action_types & {ActionType.CONFIRM, ActionType.CANCEL}
+    terminal_types = action_types & {
+        ActionType.CONFIRM,
+        ActionType.CANCEL,
+        ActionType.REPEAT_LAST,
+    }
     if terminal_types and len(result.actions) != 1:
-        raise UnsafeParseError("confirm or cancel must be the only action")
+        raise UnsafeParseError(
+            "confirm, cancel, or repeat_last must be the only action"
+        )
 
     touched_products: set[str] = set()
     for action in result.actions:

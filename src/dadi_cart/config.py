@@ -19,6 +19,7 @@ def _required(name: str) -> str:
 class Settings:
     openai_api_key: str = field(repr=False)
     telegram_bot_token: str = field(repr=False)
+    telegram_guardian_bot_token: str = field(repr=False)
     telegram_allowed_chat_id: int
 
     @classmethod
@@ -36,5 +37,6 @@ class Settings:
         return cls(
             openai_api_key=_required("OPENAI_API_KEY"),
             telegram_bot_token=_required("TELEGRAM_BOT_TOKEN"),
+            telegram_guardian_bot_token=_required("TELEGRAM_GUARDIAN_BOT_TOKEN"),
             telegram_allowed_chat_id=chat_id,
         )

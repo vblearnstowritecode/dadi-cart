@@ -195,3 +195,55 @@ def test_all_five_catalog_lines_fit_in_one_cart(tmp_path) -> None:
 
     assert snapshot.version == 1
     assert len(snapshot.lines) == 5
+
+
+def test_cancel_closes_session_and_next_add_starts_empty_cart(tmp_path) -> None:
+    database = tmp_path / "cart.db"
+    store = CartStore(database)
+    store.apply_actions(
+        CHAT_ID,
+        [
+            _action(ActionType.ADD, "amul_taaza_1l", 1),
+            _action(ActionType.ADD, "potato_1kg", 2),
+        ],
+        request_key="telegram:77",
+    )
+
+    cancelled = store.cancel_current(CHAT_ID, request_key="telegram:78")
+    fresh = store.apply_actions(
+        CHAT_ID,
+        [_action(ActionType.ADD, "tata_salt_1kg", 1)],
+        request_key="telegram:79",
+    ).snapshot
+
+    assert cancelled.snapshot.version == 2
+    assert cancelled.snapshot.state == "cancelled"
+    assert [line.product_id for line in cancelled.snapshot.lines] == [
+        "amul_taaza_1l",
+        "potato_1kg",
+    ]
+    assert fresh.version == 3
+    assert fresh.state == "draft"
+    assert [(line.product_id, line.quantity) for line in fresh.lines] == [
+        ("tata_salt_1kg", 1)
+    ]
+    with sqlite3.connect(database) as connection:
+        event_types = [
+            row[0]
+            for row in connection.execute(
+                "SELECT event_type FROM cart_events ORDER BY version"
+            )
+        ]
+        assert event_types == ["cart_edited", "cart_cancelled", "cart_edited"]
+
+
+def test_cancel_update_replay_does_not_increment_version_twice(tmp_path) -> None:
+    store = CartStore(tmp_path / "cart.db")
+    store.apply_actions(CHAT_ID, [_action(ActionType.ADD, "amul_taaza_1l", 1)])
+
+    first = store.cancel_current(CHAT_ID, request_key="telegram:78")
+    replay = store.cancel_current(CHAT_ID, request_key="telegram:78")
+
+    assert first.snapshot.version == 2
+    assert replay.replayed is True
+    assert replay.snapshot == first.snapshot

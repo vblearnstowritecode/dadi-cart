@@ -21,7 +21,7 @@ This is the smallest complete product experience that tests the core human assum
 7. The bot persists a versioned cart and sends both:
    - a short Hindi text summary; and
    - a Hindi voice read-back with numbered items, pack sizes, quantities, mocked fees, COD, and the payable total.
-8. The user confirms by repeating the payable total within 60 seconds.
+8. The user confirms by repeating the payable total within five minutes.
 9. The bot accepts the confirmation only when the amount and cart version match the latest quote.
 10. The bot creates a conspicuously labelled **MOCK ORDER** and sends a guardian FYI.
 
@@ -48,10 +48,12 @@ There is one active cart per allowed Telegram user. Every edit increments its ve
 - Deterministic schema, catalog, quantity, total, and state-transition validation outside the model.
 - Persistent carts, versions, states, and event logs using SQLite.
 - A concise Hindi text and audio quote.
-- Total-specific confirmation with a 60-second expiry.
+- Total-specific confirmation with a five-minute expiry.
 - Rejection of bare “haan,” a wrong total, an expired confirmation, and a confirmation for an older cart version.
+- An unclear amount-like confirmation preserves the quote's original deadline for retry; it does not extend the window.
 - Global cancel before the mock order is committed.
 - A guardian FYI after mock ordering; approval buttons and spending rules are not part of v0.
+- The demo uses a second outbound-only Telegram bot for the guardian FYI; both roles may be simulated on one disclosed Telegram account.
 - Clear **MOCK ORDER — no real purchase was made** disclosure in the product and demo.
 
 ## Explicitly deferred
@@ -84,7 +86,7 @@ At minimum, test:
 
 1. Bare “haan.”
 2. Wrong total.
-3. Confirmation after 60 seconds.
+3. Confirmation after five minutes.
 4. Edit followed by the old total.
 5. “Haan… nahi, rehne do.”
 6. “Chaar nahi yaar, do.”
@@ -141,6 +143,17 @@ Time-box this to 60 minutes and do not let it block v0. Determine only whether t
 6. expose order status/history and cancellation.
 
 A reachable OAuth-protected endpoint is not proof of these capabilities. If the spike fails or remains uncertain, keep checkout mocked and say so plainly.
+
+## Session lifecycle
+
+- One user has at most one active cart session.
+- The session remains active while the cart is being edited or quoted.
+- Confirmation, mock ordering, or cancellation closes that session.
+- The user's next ordinary grocery request starts a fresh empty cart instead of editing the previous cart.
+- “Repeat my last order” copies the most recent mock order into a new editable draft. It does not confirm or order anything automatically.
+- Past quotes, confirmations, mock orders, cancellations, and line snapshots remain immutable audit history across bot restarts.
+- A presented quote can be confirmed for five minutes. Expiry preserves the items but makes that total unconfirmable.
+- Automatic inactivity expiry for an unconfirmed draft is explicitly deferred; v0 closes sessions only through the terminal actions above.
 
 ## Extension path
 

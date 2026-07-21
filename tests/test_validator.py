@@ -93,3 +93,18 @@ def test_accepts_remove_without_quantity() -> None:
         CartAction(type=ActionType.REMOVE, product_id="tata_salt_1kg")
     )
     assert validate_parse_result(result) is result
+
+
+@pytest.mark.parametrize("action_type", [ActionType.CANCEL, ActionType.REPEAT_LAST])
+def test_accepts_payload_free_session_action(action_type: ActionType) -> None:
+    result = _result(CartAction(type=action_type))
+    assert validate_parse_result(result) is result
+
+
+@pytest.mark.parametrize("action_type", [ActionType.CANCEL, ActionType.REPEAT_LAST])
+def test_rejects_session_action_with_product_payload(action_type: ActionType) -> None:
+    result = _result(
+        CartAction(type=action_type, product_id="potato_1kg", quantity=1)
+    )
+    with pytest.raises(UnsafeParseError, match="cannot contain product fields"):
+        validate_parse_result(result)

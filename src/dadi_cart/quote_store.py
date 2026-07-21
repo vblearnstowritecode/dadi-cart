@@ -6,12 +6,18 @@ import sqlite3
 
 from dadi_cart.cart_store import CartLine, CartSnapshot, DATABASE_SCHEMA
 from dadi_cart.quote import (
+    ConfirmationOutcome,
+    ConfirmationResult,
     QuoteCalculationError,
     QuoteDraft,
     QuoteLine,
     QuoteSnapshot,
     calculate_quote,
 )
+
+
+MIN_CONFIRMATION_DELAY_SECONDS = 3
+CONFIRMATION_WINDOW_SECONDS = 300
 
 
 class QuotePreparationError(ValueError):
@@ -54,6 +60,16 @@ class QuoteStore:
             connection.execute(
                 "ALTER TABLE cart_quotes ADD COLUMN spoken_script TEXT"
             )
+        if "confirmed_at" not in columns:
+            connection.execute("ALTER TABLE cart_quotes ADD COLUMN confirmed_at TEXT")
+        if "confirmed_update_id" not in columns:
+            connection.execute(
+                "ALTER TABLE cart_quotes ADD COLUMN confirmed_update_id INTEGER"
+            )
+        if "confirmed_amount_paise" not in columns:
+            connection.execute(
+                "ALTER TABLE cart_quotes ADD COLUMN confirmed_amount_paise INTEGER"
+            )
 
     def prepare_quote(
         self, owner_chat_id: int, *, expected_cart_version: int
@@ -84,8 +100,10 @@ class QuoteStore:
                 ).fetchone()
                 if existing is not None:
                     quote = self._load_quote(connection, int(existing["quote_id"]))
-                    if quote.status == "invalidated":
-                        raise QuotePreparationError("quote was invalidated")
+                    if quote.status not in {"prepared", "presented"}:
+                        raise QuotePreparationError(
+                            f"quote cannot be prepared from status {quote.status}"
+                        )
                     connection.commit()
                     return quote
 
@@ -147,7 +165,7 @@ class QuoteStore:
         if not spoken_script.strip():
             raise QuotePresentationError("spoken script is required")
         moment = moment.astimezone(timezone.utc)
-        expires_at = moment + timedelta(seconds=60)
+        expires_at = moment + timedelta(seconds=CONFIRMATION_WINDOW_SECONDS)
 
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -248,7 +266,7 @@ class QuoteStore:
                     """
                     UPDATE cart_quotes
                     SET status = 'invalidated', invalidated_at = ?
-                    WHERE cart_id = ? AND status IN ('prepared', 'presented')
+                    WHERE cart_id = ? AND status IN ('prepared', 'presented', 'confirmed')
                     """,
                     (timestamp, int(cart["cart_id"])),
                 )
@@ -262,6 +280,325 @@ class QuoteStore:
             except Exception:
                 connection.rollback()
                 raise
+
+    def record_bare_affirmation(
+        self,
+        owner_chat_id: int,
+        *,
+        confirmation_update_id: int,
+        confirmation_message_id: int,
+        received_at: datetime,
+    ) -> ConfirmationResult:
+        """Log a bare yes without consuming or extending the active quote."""
+
+        return self._record_amountless_attempt(
+            owner_chat_id,
+            active_outcome=ConfirmationOutcome.BARE_AFFIRMATION,
+            confirmation_update_id=confirmation_update_id,
+            confirmation_message_id=confirmation_message_id,
+            received_at=received_at,
+        )
+
+    def record_unclear_amount(
+        self,
+        owner_chat_id: int,
+        *,
+        confirmation_update_id: int,
+        confirmation_message_id: int,
+        received_at: datetime,
+    ) -> ConfirmationResult:
+        """Log an unclear amount while preserving the live quote for retry."""
+
+        return self._record_amountless_attempt(
+            owner_chat_id,
+            active_outcome=ConfirmationOutcome.UNCLEAR_AMOUNT,
+            confirmation_update_id=confirmation_update_id,
+            confirmation_message_id=confirmation_message_id,
+            received_at=received_at,
+        )
+
+    def _record_amountless_attempt(
+        self,
+        owner_chat_id: int,
+        *,
+        active_outcome: ConfirmationOutcome,
+        confirmation_update_id: int,
+        confirmation_message_id: int,
+        received_at: datetime,
+    ) -> ConfirmationResult:
+        received = self._validated_received_at(received_at)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._existing_attempt(
+                    connection, confirmation_update_id
+                )
+                if existing is not None:
+                    connection.commit()
+                    return existing
+                cart, quote = self._current_cart_and_quote(connection, owner_chat_id)
+                outcome = ConfirmationOutcome.NO_ACTIVE_QUOTE
+                if cart is not None and quote is not None:
+                    quote_status = str(quote["status"])
+                    cart_state = str(cart["state"])
+                    if quote_status == "confirmed" or cart_state == "confirmed":
+                        outcome = ConfirmationOutcome.ALREADY_CONFIRMED
+                    elif quote_status == "presented" and cart_state == "quoted":
+                        presented_at = self._parse_utc(str(quote["presented_at"]))
+                        expires_at = self._parse_utc(
+                            str(quote["confirmation_expires_at"])
+                        )
+                        earliest = presented_at + timedelta(
+                            seconds=MIN_CONFIRMATION_DELAY_SECONDS
+                        )
+                        if (
+                            confirmation_update_id
+                            <= int(quote["presented_update_id"])
+                            or confirmation_message_id
+                            <= int(quote["presented_voice_message_id"])
+                            or received < earliest.replace(microsecond=0)
+                        ):
+                            outcome = ConfirmationOutcome.TOO_EARLY
+                        elif received >= expires_at:
+                            outcome = ConfirmationOutcome.EXPIRED
+                            connection.execute(
+                                """
+                                UPDATE cart_quotes
+                                SET status = 'expired', invalidated_at = ?
+                                WHERE quote_id = ? AND status = 'presented'
+                                """,
+                                (received.isoformat(), int(quote["quote_id"])),
+                            )
+                            connection.execute(
+                                """
+                                UPDATE carts SET state = 'draft', updated_at = ?
+                                WHERE cart_id = ? AND state = 'quoted'
+                                """,
+                                (received.isoformat(), int(cart["cart_id"])),
+                            )
+                        else:
+                            outcome = active_outcome
+                result = ConfirmationResult(
+                    outcome=outcome,
+                    spoken_amount_paise=None,
+                    quote_id=int(quote["quote_id"]) if quote is not None else None,
+                    cart_version=int(cart["version"]) if cart is not None else None,
+                )
+                self._insert_attempt(
+                    connection,
+                    cart,
+                    quote,
+                    confirmation_update_id=confirmation_update_id,
+                    confirmation_message_id=confirmation_message_id,
+                    spoken_amount_paise=None,
+                    outcome=result.outcome,
+                    received_at=received,
+                )
+                connection.commit()
+                return result
+            except Exception:
+                connection.rollback()
+                raise
+
+    def confirm_current_quote(
+        self,
+        owner_chat_id: int,
+        amount_paise: int,
+        *,
+        confirmation_update_id: int,
+        confirmation_message_id: int,
+        received_at: datetime,
+    ) -> ConfirmationResult:
+        """Accept only an exact, current, post-read-back, in-window total."""
+
+        if amount_paise <= 0:
+            raise ValueError("confirmation amount must be positive")
+        received = self._validated_received_at(received_at)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._existing_attempt(
+                    connection, confirmation_update_id
+                )
+                if existing is not None:
+                    connection.commit()
+                    return existing
+
+                cart, quote = self._current_cart_and_quote(connection, owner_chat_id)
+                outcome = ConfirmationOutcome.NO_ACTIVE_QUOTE
+                if cart is not None and quote is not None:
+                    quote_status = str(quote["status"])
+                    cart_state = str(cart["state"])
+                    if quote_status == "confirmed" or cart_state == "confirmed":
+                        outcome = ConfirmationOutcome.ALREADY_CONFIRMED
+                    elif quote_status == "presented" and cart_state == "quoted":
+                        presented_at = self._parse_utc(str(quote["presented_at"]))
+                        expires_at = self._parse_utc(
+                            str(quote["confirmation_expires_at"])
+                        )
+                        earliest = presented_at + timedelta(
+                            seconds=MIN_CONFIRMATION_DELAY_SECONDS
+                        )
+                        if (
+                            confirmation_update_id
+                            <= int(quote["presented_update_id"])
+                            or confirmation_message_id
+                            <= int(quote["presented_voice_message_id"])
+                            or received < earliest.replace(microsecond=0)
+                        ):
+                            outcome = ConfirmationOutcome.TOO_EARLY
+                        elif received >= expires_at:
+                            outcome = ConfirmationOutcome.EXPIRED
+                            connection.execute(
+                                """
+                                UPDATE cart_quotes
+                                SET status = 'expired', invalidated_at = ?
+                                WHERE quote_id = ? AND status = 'presented'
+                                """,
+                                (received.isoformat(), int(quote["quote_id"])),
+                            )
+                            connection.execute(
+                                """
+                                UPDATE carts SET state = 'draft', updated_at = ?
+                                WHERE cart_id = ? AND state = 'quoted'
+                                """,
+                                (received.isoformat(), int(cart["cart_id"])),
+                            )
+                        elif amount_paise != int(quote["payable_total_paise"]):
+                            outcome = ConfirmationOutcome.WRONG_TOTAL
+                        else:
+                            outcome = ConfirmationOutcome.ACCEPTED
+                            connection.execute(
+                                """
+                                UPDATE cart_quotes
+                                SET status = 'confirmed', confirmed_at = ?,
+                                    confirmed_update_id = ?, confirmed_amount_paise = ?
+                                WHERE quote_id = ? AND status = 'presented'
+                                """,
+                                (
+                                    received.isoformat(),
+                                    confirmation_update_id,
+                                    amount_paise,
+                                    int(quote["quote_id"]),
+                                ),
+                            )
+                            connection.execute(
+                                """
+                                UPDATE carts SET state = 'confirmed', updated_at = ?
+                                WHERE cart_id = ? AND state = 'quoted'
+                                """,
+                                (received.isoformat(), int(cart["cart_id"])),
+                            )
+
+                result = ConfirmationResult(
+                    outcome=outcome,
+                    spoken_amount_paise=amount_paise,
+                    quote_id=int(quote["quote_id"]) if quote is not None else None,
+                    cart_version=int(cart["version"]) if cart is not None else None,
+                )
+                self._insert_attempt(
+                    connection,
+                    cart,
+                    quote,
+                    confirmation_update_id=confirmation_update_id,
+                    confirmation_message_id=confirmation_message_id,
+                    spoken_amount_paise=amount_paise,
+                    outcome=outcome,
+                    received_at=received,
+                )
+                connection.commit()
+                return result
+            except Exception:
+                connection.rollback()
+                raise
+
+    @staticmethod
+    def _validated_received_at(received_at: datetime) -> datetime:
+        if received_at.tzinfo is None:
+            raise ValueError("received_at must be timezone-aware")
+        return received_at.astimezone(timezone.utc)
+
+    @staticmethod
+    def _parse_utc(value: str) -> datetime:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("stored timestamp must be timezone-aware")
+        return parsed.astimezone(timezone.utc)
+
+    @staticmethod
+    def _current_cart_and_quote(
+        connection: sqlite3.Connection, owner_chat_id: int
+    ) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
+        cart = connection.execute(
+            "SELECT cart_id, version, state FROM carts WHERE owner_chat_id = ?",
+            (owner_chat_id,),
+        ).fetchone()
+        if cart is None:
+            return None, None
+        quote = connection.execute(
+            """
+            SELECT * FROM cart_quotes
+            WHERE cart_id = ? AND cart_version = ?
+            """,
+            (int(cart["cart_id"]), int(cart["version"])),
+        ).fetchone()
+        return cart, quote
+
+    @staticmethod
+    def _existing_attempt(
+        connection: sqlite3.Connection, confirmation_update_id: int
+    ) -> ConfirmationResult | None:
+        row = connection.execute(
+            """
+            SELECT outcome, spoken_amount_paise, quote_id, cart_version
+            FROM confirmation_attempts WHERE confirmation_update_id = ?
+            """,
+            (confirmation_update_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return ConfirmationResult(
+            outcome=ConfirmationOutcome(str(row["outcome"])),
+            spoken_amount_paise=row["spoken_amount_paise"],
+            quote_id=row["quote_id"],
+            cart_version=row["cart_version"],
+        )
+
+    @staticmethod
+    def _insert_attempt(
+        connection: sqlite3.Connection,
+        cart: sqlite3.Row | None,
+        quote: sqlite3.Row | None,
+        *,
+        confirmation_update_id: int,
+        confirmation_message_id: int,
+        spoken_amount_paise: int | None,
+        outcome: ConfirmationOutcome,
+        received_at: datetime,
+    ) -> None:
+        processed_at = datetime.now(timezone.utc).isoformat()
+        connection.execute(
+            """
+            INSERT INTO confirmation_attempts (
+                cart_id, quote_id, cart_version, confirmation_update_id,
+                confirmation_message_id, spoken_amount_paise,
+                expected_amount_paise, outcome, received_at, processed_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(cart["cart_id"]) if cart is not None else None,
+                int(quote["quote_id"]) if quote is not None else None,
+                int(cart["version"]) if cart is not None else None,
+                confirmation_update_id,
+                confirmation_message_id,
+                spoken_amount_paise,
+                int(quote["payable_total_paise"]) if quote is not None else None,
+                outcome.value,
+                received_at.isoformat(),
+                processed_at,
+                processed_at,
+            ),
+        )
 
     @staticmethod
     def _insert_quote(
@@ -362,5 +699,8 @@ class QuoteStore:
             presented_voice_message_id=row["presented_voice_message_id"],
             spoken_script=row["spoken_script"],
             confirmation_expires_at=row["confirmation_expires_at"],
+            confirmed_at=row["confirmed_at"],
+            confirmed_update_id=row["confirmed_update_id"],
+            confirmed_amount_paise=row["confirmed_amount_paise"],
             invalidated_at=row["invalidated_at"],
         )

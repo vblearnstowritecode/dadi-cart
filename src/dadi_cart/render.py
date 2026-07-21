@@ -1,9 +1,10 @@
 """Deterministic user-facing text for parsed cart actions."""
 
 from dadi_cart.catalog import CATALOG_BY_ID
-from dadi_cart.cart_store import CartSnapshot
+from dadi_cart.cart_store import CartCancelResult, CartSnapshot
 from dadi_cart.models import ActionType, ParseResult
-from dadi_cart.quote import QuoteSnapshot
+from dadi_cart.order import MockOrderSnapshot
+from dadi_cart.quote import ConfirmationOutcome, ConfirmationResult, QuoteSnapshot
 
 
 def _product_description(product_id: str) -> str:
@@ -39,6 +40,8 @@ def render_cart_interpretation(result: ParseResult) -> str:
             line = f"{index}. पुष्टि सुनी: ₹{amount_rupees:.2f}"
         elif action.type is ActionType.CANCEL:
             line = f"{index}. ऑर्डर रोकना है"
+        elif action.type is ActionType.REPEAT_LAST:
+            line = f"{index}. पिछला डेमो ऑर्डर नए कार्ट में दोहराना है"
         else:
             raise ValueError("clarify actions require needs_clarification=true")
         lines.append(line)
@@ -64,6 +67,27 @@ def render_saved_cart(snapshot: CartSnapshot, *, replayed: bool = False) -> str:
             description = _product_description(line.product_id)
             lines.append(f"{index}. {description} × {line.quantity}")
     lines.extend(("", "अभी कीमत और ऑर्डर की पुष्टि नहीं हुई है।"))
+    return "\n".join(lines)
+
+
+def render_cancel_result(result: CartCancelResult) -> str:
+    """Render a persisted cancellation without implying an external cancellation."""
+
+    if result.replayed:
+        return (
+            f"कार्ट पहले ही रद्द है · संस्करण {result.snapshot.version}\n"
+            "कोई असली ऑर्डर या भुगतान नहीं हुआ।"
+        )
+    lines = [f"कार्ट रद्द हो गया · संस्करण {result.snapshot.version}"]
+    if result.mock_order_id is not None:
+        lines.append(f"डेमो ऑर्डर DC-{result.mock_order_id:04d} अब MOCK CANCELLED है।")
+    lines.extend(
+        (
+            "पुराना कार्ट और इतिहास ऑडिट के लिए सुरक्षित हैं।",
+            "अगला सामान्य सामान अनुरोध नया खाली कार्ट शुरू करेगा।",
+            "कोई असली ऑर्डर, भुगतान या बाहरी cancellation नहीं हुआ।",
+        )
+    )
     return "\n".join(lines)
 
 
@@ -96,7 +120,101 @@ def render_prepared_quote(quote: QuoteSnapshot, *, replayed: bool = False) -> st
             f"देय कुल: {_format_rupees(quote.payable_total_paise)}",
             "भुगतान: मॉक Cash on Delivery",
             "",
-            "एआई आवाज़ में यही कोट नीचे भेजा जाएगा। पुष्टि अभी काम नहीं करती।",
+            "एआई आवाज़ में यही कोट नीचे भेजा जाएगा। पुष्टि के लिए उसमें बताई कुल राशि बोलिए।",
         )
     )
     return "\n".join(lines)
+
+
+def render_confirmation_result(result: ConfirmationResult) -> str:
+    """Render a deterministic consent outcome without creating an order."""
+
+    if result.outcome is ConfirmationOutcome.ACCEPTED:
+        amount = _format_rupees(result.spoken_amount_paise or 0)
+        return (
+            "डेमो कार्ट की पुष्टि स्वीकार हुई।\n"
+            f"कार्ट संस्करण {result.cart_version} · कुल {amount}\n"
+            "अभी कोई असली या मॉक ऑर्डर नहीं बनाया गया है।"
+        )
+    if result.outcome is ConfirmationOutcome.BARE_AFFIRMATION:
+        return "सिर्फ हाँ काफी नहीं है। कृपया पढ़कर सुनाई गई कुल राशि बोलिए।"
+    if result.outcome is ConfirmationOutcome.UNCLEAR_AMOUNT:
+        return (
+            "राशि साफ़ नहीं सुन पाई। मौजूदा कोट अभी सक्रिय है; "
+            "कृपया कुल राशि फिर से बोलिए।"
+        )
+    if result.outcome is ConfirmationOutcome.WRONG_TOTAL:
+        return "पुष्टि नहीं हुई। बोली गई राशि मौजूदा कोट से मेल नहीं खाती।"
+    if result.outcome is ConfirmationOutcome.EXPIRED:
+        return "पुष्टि का समय समाप्त हो गया। नया कार्ट कोट सुनना होगा।"
+    if result.outcome is ConfirmationOutcome.TOO_EARLY:
+        return "पुष्टि स्वीकार नहीं हुई। पहले पूरा कार्ट कोट सुनिए, फिर कुल राशि बोलिए।"
+    if result.outcome is ConfirmationOutcome.ALREADY_CONFIRMED:
+        return "यह डेमो कार्ट पहले ही पुष्टि हो चुका है। कोई ऑर्डर नहीं बनाया गया।"
+    return "अभी पुष्टि के लिए कोई सक्रिय कार्ट कोट नहीं है।"
+
+
+def render_mock_order_receipt(
+    order: MockOrderSnapshot, *, replayed: bool = False
+) -> str:
+    """Render an immutable mock-order receipt with unavoidable demo disclosure."""
+
+    lines = [
+        "MOCK ORDER — कोई असली खरीद नहीं हुई",
+        f"डेमो ऑर्डर {order.display_id}",
+        f"कार्ट संस्करण {order.cart_version}",
+    ]
+    if replayed:
+        lines.append("यह वही डेमो ऑर्डर है; दूसरा ऑर्डर नहीं बनाया गया।")
+    for index, line in enumerate(order.lines, start=1):
+        lines.append(
+            f"{index}. {line.display_name}, {line.pack_size} — "
+            f"{line.quantity} × {_format_rupees(line.unit_price_paise)} "
+            f"= {_format_rupees(line.line_total_paise)}"
+        )
+    lines.extend(
+        (
+            f"सामान का कुल: {_format_rupees(order.subtotal_paise)}",
+            f"डिलीवरी (मॉक): {_format_rupees(order.delivery_fee_paise)}",
+            f"हैंडलिंग (मॉक): {_format_rupees(order.handling_fee_paise)}",
+            f"COD शुल्क (मॉक): {_format_rupees(order.cod_fee_paise)}",
+            f"सर्ज शुल्क (मॉक): {_format_rupees(order.surge_fee_paise)}",
+            f"कुल: {_format_rupees(order.payable_total_paise)}",
+            "भुगतान: Mock Cash on Delivery",
+            "स्थिति: MOCK ORDERED",
+            "Zepto, भुगतान या डिलीवरी को कुछ नहीं भेजा गया।",
+        )
+    )
+    return "\n".join(lines)
+
+
+def render_guardian_fyi(order: MockOrderSnapshot) -> str:
+    """Render the second-bot FYI; this is a demo notification, not approval."""
+
+    return "\n".join(
+        (
+            "[GUARDIAN FYI - DEMO]",
+            "Dadi confirmed a mock grocery order.",
+            f"Mock order: {order.display_id}",
+            f"Cart version: {order.cart_version}",
+            f"Items: {sum(line.quantity for line in order.lines)} packs",
+            f"Total: {_format_rupees(order.payable_total_paise)}",
+            "Payment: Mock Cash on Delivery",
+            "NO REAL PURCHASE WAS MADE.",
+            "Both roles are simulated on one Telegram account for this demo.",
+        )
+    )
+
+
+def render_guardian_cancel_fyi(order: MockOrderSnapshot) -> str:
+    """Render a matching second-bot update for a cancelled mock order."""
+
+    return "\n".join(
+        (
+            "[GUARDIAN UPDATE - DEMO]",
+            f"Mock order {order.display_id} was cancelled.",
+            f"Total: {_format_rupees(order.payable_total_paise)}",
+            "Status: MOCK CANCELLED",
+            "NO REAL ORDER OR EXTERNAL CANCELLATION OCCURRED.",
+        )
+    )

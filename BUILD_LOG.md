@@ -352,3 +352,230 @@ Tomorrow's next step — total-specific consent:
    never silently extend quote 2's window.
 
 Resume by reading `AGENTS.md`, `V0_SPEC.md`, and this file. Start the bot only when ready for a live test.
+
+### Step 7 — Exact-total consent: happy path validated live
+
+Implemented flow:
+
+```text
+spoken confirmation
+  -> gpt-4o-transcribe
+  -> GPT-5.6 Sol extracts one structured confirmation amount
+  -> deterministic current quote/version/time/order checks
+  -> cart + immutable quote become `confirmed` atomically
+```
+
+Safety behavior:
+
+- A bare “haan” is not confirmation and does not consume or extend the live quote.
+- The spoken amount must equal the persisted payable total exactly in paise.
+- The quote and cart must be for the same current cart version and be in `presented`/`quoted` state.
+- The confirmation Telegram update and message must follow the update and outbound voice message that presented the quote.
+- Confirmation attempts are stored separately and replayed Telegram updates are idempotent.
+- Wrong totals leave a still-live quote available for retry. Expired quotes return the cart to draft.
+- Acceptance changes only the cart and quote states. It does not create a real order, mock order, checkout, or payment.
+- Any later cart edit invalidates the prior confirmed quote and creates a new cart version.
+
+Usability finding and decision:
+
+- The first exact ₹435 live attempt arrived after the original 60-second window and was correctly rejected as expired.
+- Because the timer begins when Telegram receives the audio—not when the user finishes listening—the read-back itself consumed too much of that window.
+- The confirmation window was increased to 120 seconds. Exact-total, cart-version, ordering, and replay checks were left unchanged.
+- The deterministic Hindi script now tells the user to repeat the total within two minutes.
+
+Validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 86 passed
+```
+
+One real GPT-5.6 parser smoke test passed:
+
+- “हाँ” -> `clarify`, with no confirmation amount.
+- “चार सौ पैंतीस रुपये” -> `confirm`, `43500` paise.
+
+Live Telegram happy path completed:
+
+- A fresh edit created cart version 8 and quote 7 with a ₹435 payable total.
+- The quote was presented at `2026-07-21T07:40:25.240178+00:00` with expiry at
+  `2026-07-21T07:42:25.240178+00:00`.
+- The user spoke ₹435; GPT extracted `43500` paise.
+- SQLite recorded both the spoken and expected amounts as `43500`, outcome `accepted`, at
+  `2026-07-21T07:40:56+00:00`—31 seconds after presentation.
+- Cart version 8 and quote 7 are both `confirmed`.
+- There is still no `orders` table, so this acceptance could not create an order.
+
+Still to validate live before closing the consent slice: bare “haan,” wrong total, expired total under
+the new 120-second rule, and an old-version total. These cases already pass deterministic automated tests.
+
+Live unsafe-trial findings and follow-up:
+
+- On quote 8 for ₹378, bare “हाँ” was logged as `bare_affirmation`; the cart stayed `quoted` and the quote stayed `presented`.
+- A spoken ₹377 was logged against expected ₹378 as `wrong_total`; the live quote again remained available for retry.
+- A later amount attempt produced a clarification, which exposed an overly destructive behavior: every non-bare clarification invalidated the quote, even when the utterance looked like a total rather than a cart edit.
+- The handler now distinguishes an unclear amount-like utterance from an unclear cart edit. The former is logged as `unclear_amount` and preserves the quote's original deadline; the latter still invalidates the quote.
+- Amount-like detection never interprets or accepts a value. Acceptance still requires GPT's schema-valid positive amount followed by the exact deterministic quote checks.
+
+Validation after the fix:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 98 passed
+```
+
+Live validation of the new `unclear_amount` retry behavior remains pending.
+
+Live `unclear_amount` validation completed:
+
+- Cart version 10 produced quote 9 for ₹435.
+- The user deliberately said a corrected/ambiguous amount phrase. It was logged as `unclear_amount` at
+  `2026-07-21T07:51:49+00:00` with expected amount `43500` paise and no extracted spoken amount.
+- The cart remained `quoted`, quote 9 remained `presented`, and its original deadline did not change.
+- The user then clearly spoke ₹435. The same quote was accepted at `2026-07-21T07:52:34+00:00` and both
+  cart version 10 and quote 9 became `confirmed`.
+- This proves an unclear amount can be retried without creating a new cart version or silently extending consent.
+
+Final v0 usability decision for the confirmation window:
+
+- The intended user may need more time to listen, understand, and respond than the prototype developer.
+- New quotes now remain confirmable for five minutes (300 seconds), starting only after Telegram accepts the voice read-back.
+- The script explicitly says “पाँच मिनट के अंदर.”
+- Failed attempts still cannot restart or extend the stored deadline.
+- Exact amount, current cart version, Telegram ordering, replay protection, and edit invalidation are unchanged.
+
+Validation after the five-minute change:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 98 passed
+```
+
+### Step 8 — Immutable mock order + dual-bot guardian FYI: live validated
+
+Implemented terminal flow:
+
+```text
+exact confirmed quote
+  -> one immutable SQLite mock order
+  -> Dadi Cart mock-order receipt
+  -> Dadi Guardian Demo FYI
+```
+
+Design and safety behavior:
+
+- A mock order can be created only from a quote and cart that are both `confirmed` at the same current cart version.
+- The confirmed amount must still equal the persisted payable total exactly.
+- `mock_orders.quote_id` is unique, so Telegram retries return the same order instead of creating another.
+- The mock order copies every item, unit price, line total, subtotal, mocked fee, payment method, and payable total from the immutable quote.
+- The user's receipt and guardian FYI delivery timestamps/message IDs are stored separately.
+- A guardian delivery failure cannot duplicate the mock order; repeating the same total recovers the existing order and retries missing delivery.
+- Both chats clearly disclose `MOCK ORDER`, `DEMO`, and that no real purchase was made.
+- No Zepto, checkout, payment, fulfillment, or other commerce API is called.
+- The Guardian bot is an outbound-only second Telegram bot. For the video, both roles are deliberately simulated on one Telegram account and this is disclosed in the FYI.
+- Both Telegram tokens are redacted from runtime logging.
+
+Validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 107 passed
+
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+# passed
+```
+
+Live dual-bot validation completed:
+
+- Repeating the already-confirmed ₹435 total completed the terminal flow for cart version 10 and quote 9.
+- Exactly one mock order was stored: `DC-0001`, status `mock_ordered`.
+- The immutable snapshot contains five lines, ₹410 subtotal, ₹20 mock delivery, ₹5 mock handling,
+  ₹0 mock COD, ₹0 mock surge, and ₹435 payable total.
+- The stored confirmed amount is also ₹435.
+- Dadi Cart receipt delivery was recorded with Telegram message ID 78.
+- Dadi Guardian Demo FYI delivery was recorded with Telegram message ID 4.
+- The user confirmed the two-chat experience worked on one phone.
+
+### Step 9 — Cancellation, session boundary, and repeat-last: live validated
+
+Implemented session rules:
+
+- One user has one active cart session.
+- Confirmation, mock ordering, or cancellation closes that session.
+- The next ordinary grocery edit after a terminal state starts from an empty cart; it cannot silently modify the previous order.
+- Old quotes, confirmations, mock orders, cancellations, and item snapshots remain immutable history.
+- `repeat_last` copies the latest mock order into a new draft session. The copy is editable and receives a fresh quote; it is never automatically confirmed or ordered.
+- Automatic inactivity expiry for unconfirmed drafts is deferred. Quote confirmation still has its separate five-minute window.
+
+Cancellation behavior:
+
+- `cancel` is a schema-valid terminal GPT action with no product or amount payload.
+- Cancelling an active draft/quote invalidates its confirmation path and closes the session.
+- Cancelling a stored mock order changes only its local status to `mock_cancelled`; no external commerce cancellation is claimed.
+- A matching Dadi Guardian Demo cancellation update is sent and its Telegram delivery evidence is stored.
+- Cancellation and repeat-last Telegram updates are idempotent.
+
+Preference/history foundation:
+
+- The latest mock order can be reused by saying “पिछली बार वाला कार्ट फिर से बनाओ.”
+- This produces a normal editable draft, allowing Mum to remove, add, or replace items before hearing and confirming a new total.
+- Broader preference learning is specified separately for v1 in `V1.md`; v0 does not silently infer permanent preferences.
+
+Validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 120 passed
+
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+# passed
+```
+
+Real GPT-5.6 parser smoke tests:
+
+- “रद्द कर दो” -> `cancel`.
+- “पिछली बार वाला कार्ट फिर से बनाओ” -> `repeat_last`.
+
+Live Telegram cancellation:
+
+- Cart version 10 / mock order `DC-0001` was cancelled.
+- Cart advanced to version 11, state `cancelled`.
+- `DC-0001` became `mock_cancelled`; its ₹435 snapshot remained intact.
+- Guardian cancellation FYI delivery was recorded with message ID 5.
+
+Live repeat-last:
+
+- The user requested the previous cart again.
+- Cart version 12 contains the same five items as a new session and quote 10 was presented for ₹435.
+- The state is `quoted`, not confirmed or ordered.
+- The mock-order count remains exactly one, and `DC-0001` remains historical `mock_cancelled`.
+
+## v0 closeout — 21 July 2026
+
+- The leftover repeated-cart quote was administratively cancelled through the persisted `cancel_current` transaction using a non-Telegram closeout request key.
+- Cart version 13 is `cancelled`; this was housekeeping, not an additional user-validation claim.
+- Added `README.md` with Windows setup, environment variables, run/test commands, architecture, safety boundaries, repository map, fixed catalog, and limitations.
+- Updated `AGENTS.md` to require reading `V1.md` before Zepto MCP, live checkout, guardian-payment, or preference-learning work.
+- Added `V1.md` covering the planned Zepto MCP proof, COD/guardian-payment choice, and explicit/correctable preference learning.
+
+Final v0 verification:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 120 passed
+
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+# passed
+
+git diff --check
+# passed (line-ending notices only)
+```
+
+Security closeout:
+
+- `.env` and `.runtime/dadi_cart.db` are confirmed ignored by Git.
+- No common OpenAI/Telegram credential pattern was found in tracked files.
+- No exact value loaded from `.env` was found in any tracked file.
+- Secret values were never printed by the closeout scan.
+
+Next bounded step: preserve this state as the v0 Git checkpoint, then begin a read-only Zepto MCP capability test using the requirements and failure modes in `PRD.txt` and `V1.md`.

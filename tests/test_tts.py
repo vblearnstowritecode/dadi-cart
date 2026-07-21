@@ -76,7 +76,8 @@ def test_spoken_script_uses_persisted_quote_amounts_and_disclosures() -> None:
     assert "मॉक डिलीवरी शुल्क 20 रुपये" in script
     assert "मॉक हैंडलिंग शुल्क 5 रुपये" in script
     assert script.count("कुल देय राशि 162 रुपये") == 2
-    assert "अभी पुष्टि मत कीजिए" in script
+    assert "पाँच मिनट के अंदर" in script
+    assert "सिर्फ हाँ कहना काफी नहीं है" in script
 
 
 def test_synthesizer_requests_gpt_tts_opus_and_writes_ogg(tmp_path) -> None:

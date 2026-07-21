@@ -11,6 +11,7 @@ class ActionType(str, Enum):
     REPLACE = "replace"
     CONFIRM = "confirm"
     CANCEL = "cancel"
+    REPEAT_LAST = "repeat_last"
     CLARIFY = "clarify"
 
 

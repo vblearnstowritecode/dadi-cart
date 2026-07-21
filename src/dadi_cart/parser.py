@@ -19,13 +19,16 @@ Rules:
 - Negative or exclusion requests such as 'namak mat bhejna' are remove actions.
 - A bare affirmation such as 'haan' is not confirmation; ask for the payable total.
 - A confirmation must include a positive total, converted from rupees to paise.
+- A request such as 'pichhli baar wala phir se' means repeat_last. It copies the
+  last mock order into a new editable cart; it is not confirmation or checkout.
+- A request to stop, cancel, or abandon the current cart means cancel.
 - If an utterance has a correction, contradiction, unrelated speech, two plausible
   quantities for one item, or cannot be mapped safely, return only clarify actions.
 - Treat 'Do Amul doodh, ek litre wale' as ambiguous and ask whether the user wants
   two one-litre packs or two litres in another pack configuration.
 - If needs_clarification is true, return only clarify actions and one short Hindi
   clarification question. Otherwise clarification_question_hi must be null.
-- Never combine confirm or cancel with another action.
+- Never combine confirm, cancel, or repeat_last with another action.
 
 CATALOG:
 {catalog}

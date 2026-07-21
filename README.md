@@ -1,0 +1,136 @@
+# Dadi-Cart
+
+Dadi-Cart is a Hindi/Hinglish voice-first assisted grocery-ordering prototype for an
+older adult who is comfortable speaking but not navigating commerce apps.
+
+The current v0 is deliberately constrained: it proves that a user can request groceries,
+hear an exact cart and total, and confirm only that version by repeating the payable total.
+It creates a conspicuously labelled local **mock order** and sends a second-bot guardian FYI.
+It does not contact Zepto, collect payment, or place a real order.
+
+## Working v0 journey
+
+```text
+Telegram Hindi voice note
+  -> immediate acknowledgement
+  -> gpt-4o-transcribe
+  -> GPT-5.6 Sol Structured Output (low reasoning)
+  -> deterministic validation
+  -> versioned SQLite cart
+  -> immutable fixed-catalog quote
+  -> gpt-4o-mini-tts Hindi read-back
+  -> exact-total confirmation within five minutes
+  -> immutable MOCK ORDER
+  -> Dadi Cart receipt + Dadi Guardian Demo FYI
+```
+
+The bot also supports cancellation and “repeat my last order.” Repeat-last copies the
+historical mock order into a new editable draft; it never confirms or orders automatically.
+
+## Safety boundaries
+
+- Only one allowlisted private Telegram user is processed.
+- GPT proposes schema-bound actions; deterministic code owns products, quantities, totals,
+  versions, time windows and state transitions.
+- Bare “haan,” wrong totals, expired totals, stale versions and unclear amounts cannot order.
+- Quote and order arithmetic uses integer paise, never floating point.
+- Telegram retries are idempotent. One confirmed quote can create at most one mock order.
+- Every mock receipt and guardian message says that no real purchase was made.
+- Tokens, `.env`, runtime audio and the SQLite database are excluded from Git.
+
+See [V0_SPEC.md](V0_SPEC.md) for the product contract and [BUILD_LOG.md](BUILD_LOG.md)
+for implementation and live-validation evidence. [V1.md](V1.md) describes the planned
+Zepto MCP, COD/guardian-payment and preference-learning work.
+
+## Requirements
+
+- Windows PowerShell
+- Python 3.11 or newer
+- `ffmpeg` available on `PATH`
+- An OpenAI API key
+- Two Telegram bots created with BotFather:
+  - the interactive Dadi Cart bot;
+  - the outbound-only Dadi Guardian Demo bot.
+
+Open each Telegram bot once and press **Start** before running the application.
+
+## Setup
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+Copy-Item .env.example .env
+```
+
+Fill `.env` locally:
+
+```dotenv
+OPENAI_API_KEY=...
+TELEGRAM_BOT_TOKEN=...
+TELEGRAM_GUARDIAN_BOT_TOKEN=...
+TELEGRAM_ALLOWED_CHAT_ID=...
+```
+
+Do not commit or share `.env`.
+
+Verify audio conversion is available:
+
+```powershell
+ffmpeg -version
+```
+
+## Run
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_bot.py
+```
+
+The app uses Telegram long polling and stores local state in `.runtime\dadi_cart.db`.
+Stop it with `Ctrl+C` when it is running in the foreground.
+
+## Test
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+```
+
+Optional live GPT parser smoke test (uses the configured API key):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\smoke_parser.py
+```
+
+## Fixed v0 catalog
+
+v0 resolves only five demo products with fixed, tax-inclusive prices:
+
+- Amul Taaza milk, 1 litre
+- Potatoes, 1 kilogram
+- Tata Salt, 1 kilogram
+- Fortune sunflower oil, 1 litre
+- Parle-G biscuits, 800 grams
+
+Delivery and handling are mocked and disclosed. COD and surge are represented explicitly,
+even when their mocked fee is zero.
+
+## Repository map
+
+- `src/dadi_cart/telegram_bot.py` — serialized Telegram voice journey
+- `src/dadi_cart/parser.py` — GPT-5.6 structured action extraction
+- `src/dadi_cart/cart_store.py` — cart, session, cancellation and event state
+- `src/dadi_cart/quote_store.py` — immutable quotes and consent attempts
+- `src/dadi_cart/order_store.py` — immutable mock orders and delivery audit
+- `src/dadi_cart/tts.py` — deterministic Hindi quote script and TTS adapter
+- `tests/` — deterministic safety, state, replay and delivery coverage
+
+## Known v0 limitations
+
+- No Zepto MCP, live availability, live price, checkout, payment or fulfillment.
+- One user, one active cart and one Python polling process.
+- Telegram allowlisting does not authenticate the physical speaker.
+- Guardian and Mum roles are simulated through two bots on one disclosed Telegram account.
+- Automatic inactivity expiry for an unconfirmed draft is deferred.
+- Intended-user testing with Mum remains pending.
+
+The product should be described as a constrained assisted-ordering prototype, not autonomous commerce.

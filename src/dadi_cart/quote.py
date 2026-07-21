@@ -1,6 +1,7 @@
 """Pure integer-paise quote calculation for the fixed v0 catalog."""
 
 from dataclasses import dataclass
+from enum import Enum
 
 from dadi_cart.catalog import CATALOG_BY_ID
 from dadi_cart.cart_store import CartSnapshot
@@ -52,7 +53,33 @@ class QuoteSnapshot(QuoteDraft):
     presented_voice_message_id: int | None = None
     spoken_script: str | None = None
     confirmation_expires_at: str | None = None
+    confirmed_at: str | None = None
+    confirmed_update_id: int | None = None
+    confirmed_amount_paise: int | None = None
     invalidated_at: str | None = None
+
+
+class ConfirmationOutcome(str, Enum):
+    ACCEPTED = "accepted"
+    BARE_AFFIRMATION = "bare_affirmation"
+    UNCLEAR_AMOUNT = "unclear_amount"
+    WRONG_TOTAL = "wrong_total"
+    EXPIRED = "expired"
+    TOO_EARLY = "too_early"
+    NO_ACTIVE_QUOTE = "no_active_quote"
+    ALREADY_CONFIRMED = "already_confirmed"
+
+
+@dataclass(frozen=True)
+class ConfirmationResult:
+    outcome: ConfirmationOutcome
+    spoken_amount_paise: int | None
+    quote_id: int | None
+    cart_version: int | None
+
+    @property
+    def accepted(self) -> bool:
+        return self.outcome is ConfirmationOutcome.ACCEPTED
 
 
 def calculate_quote(snapshot: CartSnapshot) -> QuoteDraft:
