@@ -720,3 +720,39 @@ The probe exposed two checkout blockers:
 Conclusion: Zepto MCP read/write authentication, real cart mutation, and a non-ordering order preview
 are proven. A safe production adapter and a reconciled, freshness-bound payment/quote contract remain
 required before any real checkout can be enabled.
+
+## v1.0a Step 5 - Swiggy Instamart COD capability probe
+
+Because Zepto returned contradictory COD signals, the official Swiggy Instamart MCP at
+`https://mcp.swiggy.com/im` was tested as the COD provider fallback.
+
+Authentication and discovery:
+
+- OAuth completed through Swiggy's phone/OTP browser flow using an isolated local credential profile.
+- Authenticated `tools/list` returned 14 Instamart tools.
+- `get_cart` and `get_payment_options` are read-only. `checkout` is destructive, non-idempotent, and
+  places the real order; it was never called.
+- The initial live Instamart cart was empty.
+
+The first mutation attempt through separate Inspector processes failed without changing the cart.
+The same correctly shaped request then succeeded when search, cart mutation, and payment discovery
+used one persistent authenticated MCP transport session. This mirrors the session-lifecycle issue
+found during the Zepto probe and means the production adapter must preserve one MCP session across a
+commerce operation.
+
+Live Naya Ghar capability probe:
+
+1. Resolved one in-stock `Amul Taaza Milky Milk`, 500 ml, Rs 30.00 and added quantity one.
+2. `get_cart` returned a fee-complete payable total of Rs 101.00: Rs 30.00 item, Rs 12.00 handling,
+   Rs 20.00 small-cart fee, Rs 30.00 delivery, and Rs 9.00 GST/charges.
+3. `get_payment_options` explicitly returned `cod.available=true`, display name `Pay on delivery`,
+   and enabled payment code `Cash` for that exact live address/cart.
+4. `clear_cart` was called exactly once and the final `get_cart` verified zero items, absent cart,
+   and zero total.
+
+No checkout, order, payment, or saved-address mutation occurred. The live result proves that Swiggy
+Instamart offered COD for this exact address and Rs 101.00 cart at probe time. Availability must still
+be checked again on every real cart immediately before Dadi-Cart reads back the final total.
+
+Provider decision: build the v1 COD path against Swiggy Instamart. Keep Zepto checkout disabled unless
+its payment-method and COD-preview contradiction is resolved. No real checkout is enabled yet.

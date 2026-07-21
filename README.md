@@ -145,7 +145,9 @@ even when their mocked fee is zero.
   `confirmOrder=false` preview; Telegram still uses the fixed v0 catalog and mocked quote/order path.
 - Checkout remains disabled because Zepto's payment-method and preview responses contradicted each
   other about COD, and the preview did not expose a stable quote ID or freshness contract.
-- No real Zepto order, payment or fulfillment is enabled.
+- A separate live Swiggy Instamart probe proved cart-specific COD availability for one Naya Ghar
+  Rs 101.00 test cart. The cart was cleared; the provider is not yet integrated into Telegram.
+- No real provider order, payment or fulfillment is enabled.
 - One user, one active cart and one Python polling process.
 - Telegram allowlisting does not authenticate the physical speaker.
 - Guardian and Mum roles are simulated through two bots on one disclosed Telegram account.
