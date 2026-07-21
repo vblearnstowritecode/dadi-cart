@@ -604,3 +604,30 @@ quote freshness, checkout idempotency, timeout reconciliation, substitutions, or
 
 Next bounded step: authenticate through Zepto's official mobile-number/OTP flow with read-only scope,
 then list and classify the available tools without invoking any cart or order mutation.
+
+## v1.0a Step 2 — Authenticated discovery and live search
+
+Authentication and read-only discovery were validated against a real Zepto account:
+
+- Codex's native MCP OAuth client reached Zepto but dynamic client registration returned `403
+  Forbidden` twice. This is a Zepto OAuth compatibility/reliability risk, not a Dadi-Cart failure.
+- Zepto's officially documented `mcp-remote` fallback completed the mobile-number/OTP flow.
+- OAuth material is held in `mcp-remote`'s user-local credential store outside this repository. Token,
+  verifier, callback, and OTP values were not printed or copied into project files.
+- Authenticated `tools/list` succeeded and returned 23 tools.
+- Tool schemas were classified before invocation. Search, address listing, cart viewing, payment-method
+  discovery, payment-status checks, and order/history reads advertise read-only hints. Cart/address/user
+  updates and checkout tools were not invoked.
+- The order tools' annotations cannot be trusted as a safety boundary: several order-creation tools omit
+  `readOnlyHint` and report `destructiveHint: false` even though their descriptions say they place real
+  orders. Dadi-Cart must enforce its own explicit allowlist.
+- A first search correctly failed closed with `Store not selected`.
+- The user selected the saved address label `new home`; Zepto resolved it to a serviceable store.
+- A live read-only search for `Amul Taaza Milk 1L` then returned ten results. The relevant result was
+  `Amul Taaza Homogenised Toned Milk (Tetra Pack)`, `1 pack (1 L)`, ₹77, with stock available.
+
+No past-order/history tool, cart mutation, payment tool, or order-placement tool was called.
+
+Next bounded step: build a small Dadi-Cart Zepto client that performs authenticated read-only product
+search through a strict output schema and explicit tool allowlist, then replace one fixed-catalog lookup
+with a live Zepto lookup while leaving quote and checkout disabled.
