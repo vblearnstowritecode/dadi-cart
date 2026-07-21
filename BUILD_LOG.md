@@ -579,3 +579,28 @@ Security closeout:
 - Secret values were never printed by the closeout scan.
 
 Next bounded step: preserve this state as the v0 Git checkpoint, then begin a read-only Zepto MCP capability test using the requirements and failure modes in `PRD.txt` and `V1.md`.
+
+## v1.0a Step 1 — Zepto MCP public capability gate
+
+The v0 checkpoint was preserved as commit `2491233` with annotated tag `v0`. Zepto work now
+continues separately on branch `codex/zepto-mcp-v1`.
+
+Read-only checks completed without OAuth, account access, tool invocation, cart mutation, or order
+placement:
+
+- The official endpoint `https://mcp.zepto.co.in/mcp` is live and uses Streamable HTTP.
+- An unauthenticated MCP `initialize` request returns `401 Unauthorized` and advertises protected
+  resource metadata plus the `tools:read` scope.
+- The protected-resource metadata advertises separate `tools:read` and `tools:write` scopes and the
+  authorization server `https://auth.zepto.co.in`.
+- The authorization server advertises authorization-code and refresh-token grants, PKCE `S256`,
+  dynamic client registration, and public clients.
+- Zepto's official README documents live search, account-synchronized cart management, real order
+  placement, order history, and COD. It explicitly states that there is no sandbox.
+
+This proves reachability and the public authentication contract only. It does not yet prove tool
+schemas, account access, search quality, a fee-complete final quote, address/cart-specific COD,
+quote freshness, checkout idempotency, timeout reconciliation, substitutions, or cancellation.
+
+Next bounded step: authenticate through Zepto's official mobile-number/OTP flow with read-only scope,
+then list and classify the available tools without invoking any cart or order mutation.
