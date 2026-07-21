@@ -109,6 +109,25 @@ class SwiggyPaymentOptions(BaseModel):
     enabled_codes: tuple[str, ...]
 
 
+class SwiggyCheckoutReceipt(BaseModel):
+    """Minimal successful COD checkout data allowed across the MCP boundary."""
+
+    model_config = ConfigDict(frozen=True)
+
+    order_ids: tuple[str, ...] = Field(min_length=1, max_length=5)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class SwiggyOrderSummary(BaseModel):
+    """Minimal order-history data used only for ambiguous-result reconciliation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    order_id: str = Field(min_length=1, max_length=256)
+    status: str | None = Field(default=None, max_length=100)
+    total_paise: StrictInt | None = Field(default=None, ge=0, le=10_000_000)
+
+
 @dataclass(frozen=True)
 class SwiggyUsual:
     """One explicit local usual mapped to a constrained live Swiggy search."""
@@ -127,7 +146,31 @@ SWIGGY_USUALS = {
         pack_size_pattern=re.compile(
             r"(?:1\s*l(?:tr)?|1000\s*ml)", re.IGNORECASE
         ),
-    )
+    ),
+    "potato_1kg": SwiggyUsual(
+        product_id="potato_1kg",
+        query="Potato Batate 1 kg",
+        exact_normalized_name="potato batate",
+        pack_size_pattern=re.compile(r"(?:1\s*kg|1000\s*g(?:m|ms|rams?)?)", re.IGNORECASE),
+    ),
+    "tata_salt_1kg": SwiggyUsual(
+        product_id="tata_salt_1kg",
+        query="Tata Salt Iodised Namak Vacuum Evaporated Salt 1 kg",
+        exact_normalized_name="tata salt iodised namak vacuum evaporated salt",
+        pack_size_pattern=re.compile(r"(?:1\s*kg|1000\s*g(?:m|ms|rams?)?)", re.IGNORECASE),
+    ),
+    "fortune_sunflower_oil_1l": SwiggyUsual(
+        product_id="fortune_sunflower_oil_1l",
+        query="Fortune REF Sunflower Oil 870 g",
+        exact_normalized_name="fortune ref sunflower oil",
+        pack_size_pattern=re.compile(r"870\s*g(?:m|ms|rams?)?", re.IGNORECASE),
+    ),
+    "parle_g_800g": SwiggyUsual(
+        product_id="parle_g_800g",
+        query="Parle Parle-G Original Glucose Biscuits 800 g",
+        exact_normalized_name="parle parle g original glucose biscuits",
+        pack_size_pattern=re.compile(r"800\s*g(?:m|ms|rams?)?", re.IGNORECASE),
+    ),
 }
 
 
@@ -617,6 +660,96 @@ class SwiggyInstamartClient(AbstractContextManager["SwiggyInstamartClient"]):
         if isinstance(payload, dict) and "data" in payload:
             return payload["data"]
         return payload
+
+
+class SwiggyCatalogClient(SwiggyInstamartClient):
+    """Hard read-only boundary for arbitrary catalogue discovery."""
+
+    _ALLOWED_TOOLS = frozenset({"get_addresses", "search_products"})
+
+
+class SwiggyCheckoutClient(SwiggyInstamartClient):
+    """Explicit destructive boundary used only by the guarded live-checkout service.
+
+    This class is intentionally separate from ``SwiggyInstamartClient`` so catalog and
+    preview callers can never acquire checkout capability accidentally.
+    """
+
+    _ALLOWED_TOOLS = SwiggyInstamartClient._ALLOWED_TOOLS | frozenset(
+        {"checkout", "get_orders"}
+    )
+
+    def checkout_cod(self, address_id: str) -> SwiggyCheckoutReceipt:
+        """Place the current Instamart cart once using explicit Cash/COD."""
+
+        payload = self._call_tool(
+            "checkout",
+            {
+                "addressId": _validate_identifier(address_id, "address_id"),
+                "paymentMethod": "Cash",
+            },
+        )
+        order_ids: list[str] = []
+        seen: set[str] = set()
+        for record in _find_records(payload, required_any=("orderId", "order_id")):
+            order_id = _first_string(record, "orderId", "order_id")
+            if order_id and order_id not in seen:
+                seen.add(order_id)
+                order_ids.append(order_id)
+        direct_order_id = _find_first_value(payload, ("orderId", "order_id"))
+        if isinstance(direct_order_id, (str, int)):
+            normalized = str(direct_order_id).strip()
+            if normalized and normalized not in seen:
+                order_ids.append(normalized)
+        if not order_ids:
+            raise SwiggyMcpError(
+                "Swiggy checkout returned no usable order ID; result is ambiguous"
+            )
+        raw_message = _find_first_value(payload, ("message", "displayMessage"))
+        message = (
+            " ".join(raw_message.split())[:500]
+            if isinstance(raw_message, str) and raw_message.strip()
+            else "Instamart order placed successfully"
+        )
+        return SwiggyCheckoutReceipt(order_ids=tuple(order_ids), message=message)
+
+    def get_recent_orders(
+        self, *, count: int = 10, active_only: bool = False
+    ) -> tuple[SwiggyOrderSummary, ...]:
+        """Read recent order IDs for before/after reconciliation; never mutates."""
+
+        if not 1 <= count <= 20:
+            raise ValueError("count must be between 1 and 20")
+        payload = self._call_tool(
+            "get_orders",
+            {"count": count, "orderType": "INSTAMART", "activeOnly": active_only},
+        )
+        orders: list[SwiggyOrderSummary] = []
+        seen: set[str] = set()
+        for record in _find_records(payload, required_any=("orderId", "order_id")):
+            order_id = _first_string(record, "orderId", "order_id")
+            if not order_id or order_id in seen:
+                continue
+            seen.add(order_id)
+            raw_total = next(
+                (
+                    record[name]
+                    for name in ("totalAmount", "orderTotal", "total", "amount")
+                    if name in record
+                ),
+                None,
+            )
+            try:
+                orders.append(
+                    SwiggyOrderSummary(
+                        order_id=order_id,
+                        status=_first_string(record, "status", "orderStatus"),
+                        total_paise=_rupees_to_paise(raw_total),
+                    )
+                )
+            except ValidationError:
+                continue
+        return tuple(orders)
 
 
 def _extract_tool_payload(result: Mapping[str, Any]) -> Any:

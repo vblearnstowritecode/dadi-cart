@@ -37,8 +37,8 @@ CATALOG = (
     ),
     CatalogItem(
         product_id="fortune_sunflower_oil_1l",
-        name="Fortune sunflower oil",
-        pack_size="1 litre",
+        name="Fortune REF sunflower oil",
+        pack_size="870 grams",
         price_paise=15500,
         aliases=("tel", "तेल", "oil", "fortune oil", "sunflower oil"),
     ),
@@ -47,7 +47,16 @@ CATALOG = (
         name="Parle-G biscuits",
         pack_size="800 grams",
         price_paise=9000,
-        aliases=("biscuit", "biscuits", "बिस्कुट", "parle g", "parle-g"),
+        aliases=(
+            "biscuit",
+            "biscuits",
+            "बिस्कुट",
+            "parle g",
+            "parle-g",
+            "parleji",
+            "पारले जी",
+            "पारलेजी",
+        ),
     ),
 )
 

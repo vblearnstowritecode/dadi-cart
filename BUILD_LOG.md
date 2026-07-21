@@ -887,3 +887,402 @@ Live Telegram validation passed using the Hindi voice request
 
 This validates the bounded v1 preparation loop. The next step is a separately approved design for
 confirmation and real COD checkout; neither is connected yet.
+
+## v1.0b Step 9 - Durable live consent and guarded COD checkout
+
+Implemented the real-checkout boundary without enabling or invoking it:
+
+```text
+cleared live preview delivered in Telegram
+  -> immutable five-minute live quote in separate SQLite tables
+  -> exact payable total + explicit COD + explicit order intent
+  -> rebuild exact Swiggy SKU/cart in one persistent session
+  -> compare SKU, name, pack, quantity, unit/line price, canonical fee set and total
+  -> require live COD plus enabled Cash payment code
+  -> commit one unique checkout_pending attempt
+  -> at most one checkout(paymentMethod="Cash") call
+  -> persist order ID, or reconcile one exact-total new history record
+  -> otherwise checkout_unknown with no automatic retry
+```
+
+Safety decisions:
+
+- v0 mock quotes and mock orders remain unchanged. Live quotes, confirmation attempts and checkout
+  attempts use three new tables because provider data and failure states have a different contract.
+- `DADI_CART_SWIGGY_LIVE_CHECKOUT` is a separate flag and defaults to false. It requires live preview,
+  the saved-address label and the isolated MCP credential directory.
+- With the flag off, exact consent is persisted but the checkout-capable client is never constructed.
+- The ordinary `SwiggyInstamartClient` still blocks checkout and order history. Only the separately
+  named `SwiggyCheckoutClient` can call `checkout` and `get_orders`.
+- Any item, SKU, price, individual fee, total, address resolution, COD or enabled-Cash difference
+  clears the staged cart, blocks checkout and requires a fresh preview and consent. An unchanged total
+  with changed fees also fails.
+- The local attempt row is unique by live quote and is committed as pending before the destructive
+  provider call. Telegram replay, a second confirmation or notification failure cannot dispatch it
+  again.
+- A timeout, malformed success or transport failure after dispatch is treated as potentially ordered.
+  Dadi-Cart performs one read-only before/after history comparison and never retries checkout.
+- After a persisted success the Guardian bot receives an order FYI; an unknown result sends an urgent
+  manual-check alert. Notification delivery is audited after provider state is stored and cannot
+  cause checkout to run again. No guardian alert is sent for a preview or disabled checkout.
+- Swiggy's current MCP exposes no Instamart cancellation tool. Dadi-Cart must direct a user to the
+  provider app/customer-care flow and cannot describe cancellation as an in-bot capability.
+
+Offline coverage includes exact and replayed consent; bare/amount-only/COD-only/wrong/early/expired
+rejection; default-off configuration; exact revalidation; same-total changed-fee rejection and cleanup;
+pending-before-dispatch ordering; one-call success; one-new-order reconciliation; unknown-result replay;
+sanitized checkout and order-history parsing; Telegram live-quote persistence; and routing away from
+the frozen v0 mock order path.
+
+No live checkout, order, payment or order-history call occurred in this step. Next: run the Telegram
+preview and exact-COD confirmation with checkout still off. Only after that succeeds should the user
+explicitly approve enabling the flag for one real Rs 148 COD order.
+
+First live-test finding: two attempted voice notes were parsed as clarifications, so no live quote
+was created and the database correctly returned no active quote. A direct parser check reproduced
+the variability for the intended one-litre Amul request. The one approved demo utterance now has a
+narrow deterministic precheck requiring Amul + milk + exactly one litre + send/order intent, while
+rejecting negation, corrections, missing brand/intent and conflicting quantities. GPT STT remains
+the voice transcription layer and GPT-5.6 remains the general semantic cart parser; this bounded rule
+only makes the single approved live demo item reliable.
+
+## v1.0a Step 9 — Five-item live menu, usual cart, and explicit memory
+
+Expanded the bounded Swiggy menu from three proven items to five exact mappings:
+
+- Amul Taaza Toned Milk, 1 ltr
+- Potato (Batate), 1 kg
+- Tata Salt, Iodised Namak, Vacuum Evaporated Salt, 1 kg
+- Fortune REF Sunflower Oil, 870 g
+- Parle Parle-G Original Glucose Biscuits, 800 g
+
+Read-only live discovery found no exact Fortune 1 L result. The selected 870 g pack and its exact
+label are used instead; Dadi-Cart never presents it as one litre. Parle-G had one safe exact 800 g
+match. No cart, checkout, history or order call was made during discovery.
+
+Added a separate SQLite preference boundary rather than widening the cart/checkout action schema:
+
+- One versioned `usual` cart is copied only from the latest persisted successful live order.
+- Only logical product IDs and quantities are retained. Loading it always performs fresh Swiggy
+  discovery, stock, price, fees and COD validation and produces a new exact-total quote.
+- Post-order review learn options come only from that order; delete options come only from active
+  memories. Deterministic validation rejects selections outside those lists.
+- `remember`, `forget`, list, save/load usual and forget-usual are keyword-gated before GPT cart
+  parsing. A bare yes and an ordinary grocery request do not enter the memory path.
+- Memory and usual deletion are soft deletes. Order, live quote and event provenance remain intact.
+- Telegram update IDs make preference changes replay-safe. Memory-review delivery occurs only after
+  provider order state is persisted and cannot change or retry checkout.
+
+Offline validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 227 passed
+
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+# passed
+```
+
+No live cart or real order was created in this implementation step. Next: run a Telegram preview of
+the saved usual with checkout off, confirm that all five exact live lines render, and then decide
+whether to use that basket or a smaller low-value basket for the one approved real-order demo.
+
+## v1.0b Step 10 — ₹500 Guardian approval boundary
+
+Implemented the final policy boundary:
+
+```text
+Mum confirms exact live total + COD
+  -> total <= ₹500: existing once-only checkout path -> Guardian FYI
+  -> total > ₹500: durable guardian request, no MCP client or checkout attempt
+       -> exact Guardian message Approve: revalidate every item/fee/total/COD -> one checkout
+       -> Decline/expiry/wrong actor/wrong message/replay: no checkout
+```
+
+Safety decisions:
+
+- Guardian state lives in a new table, so the existing live-quote status constraint and runtime data
+  do not require a risky SQLite table rebuild.
+- `reserve_revalidation` independently checks the total. Above ₹500 it requires an approved,
+  delivered, unexpired request with persisted decision IDs; Telegram routing alone cannot bypass it.
+- Approval is bound to the immutable quote ID and exact Guardian message, and only the allowlisted
+  private chat/user can press the callback buttons.
+- Guardian gets five minutes from Mum's valid consent. Approval never accepts a changed SKU, pack,
+  quantity, price, fee, total, address, COD result or Cash payment code; any change requires a new
+  preview, Mum confirmation and Guardian decision.
+- The unique checkout-attempt row remains committed before the single non-idempotent provider call.
+  Callback or Telegram replay cannot dispatch a second checkout.
+- Decline and expiry close the quote. Mum cancellation also closes any pending/approved request before
+  checkout. The existing ₹1,000 absolute prototype ceiling remains fail-closed.
+- Mum and Guardian bots now run as two Applications with exactly one poller per distinct token in one
+  process. Mum receives normal updates; Guardian requests only callback-query updates.
+- Checkout-disabled mode creates no actionable request by default. The separate
+  `DADI_CART_GUARDIAN_APPROVAL_DRY_RUN=true` switch supports a clearly labelled approval-button
+  rehearsal while guaranteeing that no checkout client or real order can be created.
+- Explicit COD checkout consent rejects negated phrases such as "do not order", "mat" and "nahi".
+- Guardian authorization and its five-minute expiry are checked again at the irreversible dispatch
+  boundary, closing cancellation and slow-callback races.
+- Live Swiggy previews now use the same AI-generated Telegram audio read-back as mock quotes; the
+  exact preview and total are still sent as text first and persisted before confirmation.
+- Spoken live totals avoid numeric glyphs: TTS reads each digit first and then the full Hindi number
+  (for example, `पाँच, नौ, चार; यानी पाँच सौ चौरानवे रुपये`) to reduce amount misreads.
+- In Guardian dry-run mode the same audio now asks for exact-total COD confirmation and explains the
+  above-₹500 Guardian approval route before clearly disclosing that no real checkout can occur.
+
+Preference-memory correction identified during E2E:
+
+- The fixed Fortune 870 g selection is a catalog shortcut, not learned behavior.
+- `V1.md` now requires functional memory to retain brand and pack size with provenance and to resolve in
+  this order: explicit request, active memory, then clarification. Unavailable remembered variants
+  must ask before substitution.
+- The current product-ID-plus-quantity memory does not yet satisfy that contract; implementation and
+  E2E validation remain before the final preference-learning demo.
+
+Offline validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 246 passed
+
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+# passed
+```
+
+No live MCP cart, history, checkout, order or payment action occurred in this implementation step.
+Next: run the two-bot Telegram E2E script with checkout disabled, then perform the deliberately
+approved real-order rehearsal and record the final demo.
+
+## v1.0b Step 11 — Memory-first arbitrary catalogue discovery
+
+Implemented the first item-at-a-time discovery slice without cart or checkout capability:
+
+```text
+one spoken product
+  -> match MUM_MEMORY.md first
+       -> hit: narrow brand + product + pack query; skip GPT
+       -> miss: GPT emits one query + at most two brand-neutral synonyms
+  -> hard read-only Swiggy MCP client: get_addresses + search_products only
+  -> deterministic relevance filter + dedupe
+  -> up to three text and AI-audio choices with pack, price and stock
+```
+
+`MUM_MEMORY.md` contains 37 human-readable starting preferences. Every row is explicitly marked
+`demo_seed`; none is represented as learned from Mum. Longest whole-token aliases win, malformed or
+duplicate rows fail closed, and the bot discloses a memory match in text and audio.
+
+Safety verification:
+
+- The discovery MCP client rejects cart read/write, payment, clear-cart and checkout calls before
+  transport.
+- Provider results must contain all meaningful terms from at least one query. This rejected live
+  brinjal/bean noise returned for bhindi instead of displaying it as a suggestion.
+- Live bhindi/okra/ladyfinger search returned two relevant products, both truthfully unavailable.
+- Live brown-bread search returned three relevant available variants.
+- A seeded `Britannia brown bread 400 g` query returned the exact live variant, unavailable.
+- Every live smoke test verified the Swiggy cart empty before and after. No cart, payment, checkout,
+  history or order tool was called by discovery.
+
+Offline validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+# 265 passed
+
+.\.venv\Scripts\python.exe -m compileall -q src scripts tests
+# passed
+```
+
+## v1.0b Step 12 — Remembered-item stock fallback
+
+Closed the dead end found in the Telegram bread test:
+
+```text
+remembered brand + product + pack
+  -> confirmed available: show that exact preference
+  -> unavailable / not confirmed: search the generic product family
+       -> show only the best two alternatives
+       -> disclose the fallback in text and audio
+       -> wait for Mum to choose; add nothing to the cart
+```
+
+The exact and generic searches both stay behind the read-only Swiggy client. A regression test proves
+that an unavailable `Britannia brown bread 400 g` result triggers `brown bread`, caps the response at
+two alternatives, bypasses GPT, and leaves the cart untouched.
+
+Offline validation: `266 passed`; `compileall` and `git diff --check` passed.
+
+## v1.0b Step 13 — Persistent conversational shopping session
+
+Fixed the missing context exposed by “order the first option”:
+
+- The exact displayed choices, Swiggy IDs, availability, displayed price and pending draft are stored
+  in SQLite after the Telegram choice message succeeds.
+- English/Hindi first and second option phrases resolve deterministically before memory or GPT. Bare
+  `1`/`एक`, conflicting ordinals, negation, an unavailable option, or no active list fail closed.
+- Selection is replay-safe by Telegram update ID, consumes the old numbered list, adds only the exact
+  stored SKU to the local pending draft, and makes no Swiggy/cart/checkout call.
+- GPT-5.6 receives a bounded active-session summary plus the current transcript. Static instructions
+  treat history as data and make the current utterance the only source of a new intent.
+- The session survives bot restarts and ordinary delays. New searches supersede only the old numbered
+  choices; cancellation and confirmed live orders, including the Guardian path, close the session.
+  The final live quote retains its separate five-minute expiry.
+
+Validation:
+
+- Two-turn Telegram E2E with a store restart: discovery -> persisted choices -> “order the first
+  option” -> exact SKU in pending draft with text and audio, GPT skipped, Swiggy untouched.
+- Live GPT-5.6 parser call with a previous bread draft and current `corn flakes चाहिए` correctly
+  returned only the current `discover: corn flakes` intent.
+- Confirmed-order reset is covered on both Mum and Guardian completion paths.
+- Full offline suite: `286 passed`; compile and diff checks passed.
+
+## v1.0b Step 14 — Exact memory variant and pack-preserving fallback
+
+Fixed the Amul-butter combo failure observed in Telegram. Memory and GPT were not at fault: memory
+correctly emitted `Amul butter 500 g`, but the old relevance gate discarded numeric pack tokens and
+accepted any available result containing `Amul` and `butter`.
+
+The memory path now:
+
+1. requires the remembered product, preferred brand and canonical exact pack;
+2. rejects combos, bundles and mismatched single/multipack configurations;
+3. applies the pack constraint before catalogue discovery's three-choice cap;
+4. if the exact brand is unavailable, searches product + remembered pack without the brand; and
+5. shows at most two confirmed-available alternatives without selecting either.
+
+Canonical pack matching covers g/kg, ml/litre, piece counts and equivalent multipack notation.
+
+Live read-only validation found `Amul Butter Unsalted Box | 500 g | Rs 320 | available`; the previous
+bread combo and 320 g chiplets did not pass. A brand-relaxed 500 g lookup also returned valid 500 g
+butter alternatives. The Swiggy cart was empty before and after, and no order action was called.
+
+Full offline suite: `290 passed`; compile and diff checks passed.
+
+## v1.0b Step 15 — Exact match without redundant choice
+
+When memory plus live Swiggy returns one confirmed exact product + brand + pack, the item now enters
+the pending local shopping list immediately. The response shows and speaks only that exact item and
+asks for the next product or `done`; it does not create a numbered choice or require “first option.”
+
+The displayed exact result is persisted and selected replay-safely by Telegram update ID after the
+text response succeeds. It still does not mutate the Swiggy cart or place an order. If the exact
+preference is unavailable, the existing brand-relaxed, exact-pack path continues to show at most two
+alternatives and waits for Mum's explicit selection.
+
+Validation covers exact Amul 500 g auto-selection, no alternative leakage, restart-safe pending state,
+presentation replay, the separate fallback-choice flow, and audio wording. Full suite: `291 passed`;
+compile and diff checks passed.
+
+## v1.0b Step 16 — Multi-item voice notes and durable Markdown learning
+
+Fixed the one-note failure observed in Telegram. The memory path previously chose only the single
+longest alias, so “rice and milk” searched one product and silently ignored the other.
+
+The bounded demo flow now:
+
+- recognizes two to five non-overlapping `MUM_MEMORY.md` items in spoken order;
+- searches each remembered brand + product + exact pack sequentially through the read-only Swiggy
+  discovery client;
+- adds every confirmed exact match replay-safely to the local pending draft;
+- reports unresolved products and explicitly warns if another spoken item was not recognized; and
+- never changes the provider cart, checkout, payment or order during discovery.
+
+After a real provider-confirmed order, the existing review prompt still requires an explicit
+remember/forget answer. That answer now updates both the SQLite audit state and the root
+`MUM_MEMORY.md`. The Markdown replacement is validated and atomic, refreshes the running bot's
+memory immediately, records `confirmed_order` provenance, and supports forgetting then relearning.
+Searches, drafts, previews and mock orders cannot write preference memory.
+
+The focused suite passed `76` tests. The full suite passed `297` tests.
+
+## v1.0b Step 17 — List status and dal-plus-lemon batch repair
+
+Runtime logs showed three consecutive GPT clarifications and no catalogue calls. The failures were
+structural: pending-list questions had no deterministic intent, generic dal and lemon did not both
+resolve through memory, spoken quantities were discarded, and the local draft retained the old
+five-pack demo ceiling.
+
+The repair adds:
+
+- an initial deterministic voice status response that lists the current pending items and separately
+  reports distinct item lines and total packs, with text and audio;
+- an initial generic-dal demo alias and a lemon two-piece memory entry;
+- per-item spoken-total conversion, so two kilograms of dal becomes two remembered 1 kg packs while
+  two lemons becomes one two-piece pack;
+- brand fallback that keeps the remembered product and exact pack, enabling the live available
+  Supreme Harvest 1 kg toor dal when Tata Sampann is absent;
+- multi-item exact addition from a single note; and
+- a 20-pack pending-list ceiling while retaining a five-pack per-item safety limit.
+
+Read-only Swiggy validation found `Lemon (Nimbu) | 2 Pieces | Rs 13` and
+`Supreme Harvest Toor Dal | 1 kg | Rs 183`; the provider cart was empty before and after both
+searches. Full offline suite: `300 passed`; compile and diff checks passed.
+
+The generic-dal alias and phrase-only list detector above were immediately superseded by Step 18;
+they were too eager for a conversational agent.
+
+## v1.0b Step 18 — GPT conversational list intent and conditional dal clarification
+
+Replaced the phrase-only status shortcut with a schema-bound GPT-5.6 `query_list` intent. GPT now
+interprets natural count, contents, summary, presence and quantity questions using the bounded
+session context. Application code still reads and calculates the answer from SQLite, so the model
+does not invent cart state. Text and audio are returned without a Swiggy call.
+
+Removed bare `dal`/`दाल` from the toor-dal demo alias. GPT must ask which dal is wanted unless the
+utterance explicitly says toor/arhar, moong, masoor, urad or chana, or applicable memory with
+`confirmed_order`/`explicit_correction` provenance already establishes the type. A broad item in a
+multi-item request triggers clarification rather than silently defaulting, dropping or searching it.
+
+Real GPT-5.6 structured-output verification:
+
+- `How many items are in my list right now?` -> `query_list: count`;
+- `I want two kilograms dal and two lemons` -> clarification asking which dal among
+  toor/arhar, moong, masoor, urad and chana.
+- after that clarification, `toor dal` -> both original actions, `toor dal 2 kg` and
+  `lemon 2 pieces`. The pending clarification is stored in SQLite, survives restarts and is cleared
+  after the resolved batch is handled.
+
+Full offline suite: `307 passed`; compile and diff checks passed.
+
+## v1.0b Step 19 — Complete current-session additions
+
+Fixed the Telegram journey where one voice note requested rice, milk and `पारलेजी`, but lexical
+memory matching recognized only rice and milk. A fixed GPT `add` action can now restore its exact
+memory entry when one lexical match is missing, so no valid structured item is silently dropped.
+The joined Hindi STT form `पारलेजी` is also an explicit Parle-G alias in the catalogue and preference
+memory.
+
+Fixed the follow-up failure where “add Parle-G” displayed a one-item live preview and appeared to
+forget rice and milk. Fixed-item additions now enter the same canonical open-session list used by
+catalogue items. Only the current open session is preserved: previous orders and preference memory
+may guide product choice, but cannot populate the list without a new request.
+
+Regression coverage proves:
+
+- rice + milk + joined-Hindi Parle-G in one request produces all three items;
+- a later Parle-G addition preserves existing rice and milk in the current session;
+- the fixed-menu live-preview shortcut is not used for that follow-up addition; and
+- complete lexical matches continue to win when synthetic parser actions disagree.
+
+Full offline suite: `326 passed`; compile and diff checks passed.
+
+## v1.0b Step 20 — Current-session totals and deterministic finalization
+
+Fixed `done` and bare order-finalization phrases such as `ऑर्डर प्लेस कर दीजिए`. They now bypass GPT
+and cannot ask Mum to supply an amount the application already knows. The bot uses only the current
+open catalogue session, shows `unit price x quantity = line total`, calculates the item subtotal,
+and attempts a temporary exact-SKU Swiggy COD preview before activating the existing five-minute
+confirmation and Guardian route.
+
+Live validation at approximately 03:15 IST found Swiggy's store unavailable/closed for `Naya Ghar`.
+The MCP returned a store-unavailable error, and every attempted temporary cart was verified empty
+after cleanup; no checkout or order tool was called. In Guardian dry-run mode only, that safe failure
+now produces a clearly labelled `DEMO CHECKOUT PREVIEW` using the current session's last-seen prices.
+It explicitly says live fees are unavailable and no real Swiggy order can occur, while still allowing
+the mock amount-confirmation and Guardian-approval demo. Cleanup-uncertain failures never use this
+fallback.
+
+Regression coverage proves both finalization phrases skip GPT, preserve only the current session,
+calculate totals, persist a confirmation quote, use exact saved SKUs for live preview, always clear
+the provider cart, and safely activate the disclosed Guardian demo fallback. Full offline suite:
+`330 passed`; compile and diff checks passed.

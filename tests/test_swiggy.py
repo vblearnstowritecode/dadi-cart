@@ -5,6 +5,8 @@ import pytest
 
 from dadi_cart.swiggy import (
     SwiggyCartRequestItem,
+    SwiggyCatalogClient,
+    SwiggyCheckoutClient,
     SwiggyInstamartClient,
     SwiggyMcpError,
 )
@@ -35,6 +37,26 @@ class FakeTransport:
 
     def close(self) -> None:
         self.close_count += 1
+
+
+def test_catalog_client_rejects_cart_tools_before_transport() -> None:
+    transport = FakeTransport({})
+    item = SwiggyCartRequestItem(spin_id="spin-1", sku_id="sku-1", quantity=1)
+
+    with SwiggyCatalogClient(transport_factory=lambda: transport) as client:
+        forbidden = (
+            lambda: client.replace_cart("addr-1", (item,)),
+            client.get_cart,
+            lambda: client.get_payment_options(
+                address_id="addr-1", cart_total_paise=10000
+            ),
+            client.clear_cart,
+        )
+        for operation in forbidden:
+            with pytest.raises(SwiggyMcpError, match="not allowed"):
+                operation()
+
+    assert transport.calls == []
 
 
 def _cart(*, empty: bool = False) -> dict[str, Any]:
@@ -217,6 +239,61 @@ def test_checkout_and_other_order_tools_are_blocked_even_inside_session() -> Non
         with pytest.raises(SwiggyMcpError, match="not allowed"):
             client._call_tool("get_orders", {})
     assert transport.calls == []
+
+
+def test_checkout_client_sends_only_explicit_cash_and_sanitizes_receipt() -> None:
+    transport = FakeTransport(
+        {
+            "checkout": _result(
+                {
+                    "success": True,
+                    "message": "Instamart order placed successfully",
+                    "orders": [{"orderId": "order-123", "phone": "private"}],
+                }
+            )
+        }
+    )
+    with SwiggyCheckoutClient(transport_factory=lambda: transport) as client:
+        receipt = client.checkout_cod("addr-3")
+
+    assert transport.calls == [
+        ("checkout", {"addressId": "addr-3", "paymentMethod": "Cash"})
+    ]
+    assert receipt.order_ids == ("order-123",)
+    assert receipt.message == "Instamart order placed successfully"
+    assert "private" not in repr(receipt)
+
+
+def test_checkout_client_reads_minimal_recent_order_history() -> None:
+    transport = FakeTransport(
+        {
+            "get_orders": _result(
+                {
+                    "orders": [
+                        {
+                            "orderId": "order-123",
+                            "orderStatus": "PLACED",
+                            "totalAmount": "148.00",
+                            "deliveryAddress": "private",
+                            "phone": "private",
+                        }
+                    ]
+                }
+            )
+        }
+    )
+    with SwiggyCheckoutClient(transport_factory=lambda: transport) as client:
+        orders = client.get_recent_orders()
+
+    assert transport.calls == [
+        (
+            "get_orders",
+            {"count": 10, "orderType": "INSTAMART", "activeOnly": False},
+        )
+    ]
+    assert [order.model_dump() for order in orders] == [
+        {"order_id": "order-123", "status": "PLACED", "total_paise": 14_800}
+    ]
 
 
 def test_tool_calls_fail_when_session_is_not_active() -> None:
@@ -422,8 +499,57 @@ def test_unapproved_usual_never_reaches_swiggy() -> None:
     transport = FakeTransport({})
     with SwiggyInstamartClient(transport_factory=lambda: transport) as client:
         with pytest.raises(SwiggyMcpError, match="no approved live Swiggy mapping"):
-            client.resolve_usual("addr-3", "potato_1kg")
+            client.resolve_usual("addr-3", "unknown_product")
     assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    ("product_id", "display_name", "pack_size"),
+    [
+        ("potato_1kg", "Potato (Batate)", "1 kg"),
+        (
+            "tata_salt_1kg",
+            "Tata Salt, Iodised Namak, Vacuum Evaporated Salt",
+            "1 kg",
+        ),
+        ("fortune_sunflower_oil_1l", "Fortune REF Sunflower Oil", "870 g"),
+        (
+            "parle_g_800g",
+            "Parle Parle-G Original Glucose Biscuits",
+            "800 g",
+        ),
+    ],
+)
+def test_new_swiggy_usuals_require_exact_live_name_pack_and_stock(
+    product_id: str, display_name: str, pack_size: str
+) -> None:
+    transport = FakeTransport(
+        {
+            "search_products": _result(
+                {
+                    "products": [
+                        {
+                            "displayName": display_name,
+                            "spinId": "exact-spin",
+                            "skuId": "exact-sku",
+                            "quantityDescription": pack_size,
+                            "isInStockAndAvailable": True,
+                        },
+                        {
+                            "displayName": display_name + " alternative",
+                            "spinId": "other-spin",
+                            "skuId": "other-sku",
+                            "quantityDescription": pack_size,
+                            "isInStockAndAvailable": True,
+                        },
+                    ]
+                }
+            )
+        }
+    )
+    with SwiggyInstamartClient(transport_factory=lambda: transport) as client:
+        variant = client.resolve_usual("addr-3", product_id)
+    assert (variant.spin_id, variant.sku_id) == ("exact-spin", "exact-sku")
 
 
 def test_clear_cart_rechecks_empty_state() -> None:

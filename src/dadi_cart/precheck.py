@@ -59,6 +59,114 @@ _AMOUNT_MARKERS = (
     "हजार",
 )
 
+_LIVE_MILK_MARKERS = ("amul", "अमूल")
+_MILK_WORDS = ("doodh", "दूध", "milk")
+_ONE_LITRE_MARKERS = (
+    "ek litre",
+    "ek liter",
+    "one litre",
+    "one liter",
+    "1 litre",
+    "1 liter",
+    "1 लीटर",
+    "एक लीटर",
+)
+_ORDER_REQUEST_MARKERS = ("bhej", "भेज", "manga", "मंगा", "order", "ऑर्डर", "आर्डर")
+_CONFLICTING_LIVE_QUANTITIES = ("two", "do ", "2 ", "दो ", "तीन", "three", "3 ")
+_NON_MILK_CATALOG_MARKERS = (
+    "aloo",
+    "आलू",
+    "potato",
+    "namak",
+    "नमक",
+    "salt",
+    "तेल",
+    "oil",
+    "बिस्कुट",
+    "biscuit",
+)
+
+
+def recognized_demo_three_item_request(transcript: str) -> ParseResult | None:
+    """Recognize the exact milk + potato + salt demo basket without dropping lines."""
+
+    normalized = " ".join(transcript.casefold().split())
+    if any(token in normalized for token in _NEGATIONS + _CORRECTION_MARKERS):
+        return None
+    required_groups = (
+        _LIVE_MILK_MARKERS,
+        _MILK_WORDS,
+        _ONE_LITRE_MARKERS,
+        ("aloo", "आलू", "potato"),
+        ("ek kilo aloo", "one kilo potato", "1 kg potato", "एक किलो आलू"),
+        ("tata salt", "टाटा नमक", "टाटा साल्ट"),
+        ("ek kilo tata", "one kilo tata", "1 kg tata", "एक किलो टाटा"),
+        _ORDER_REQUEST_MARKERS,
+    )
+    if not all(any(marker in normalized for marker in group) for group in required_groups):
+        return None
+    return ParseResult(
+        actions=[
+            CartAction(
+                type=ActionType.ADD,
+                product_id="amul_taaza_1l",
+                quantity=1,
+                reason="Exact bounded three-item live-demo request",
+            ),
+            CartAction(
+                type=ActionType.ADD,
+                product_id="potato_1kg",
+                quantity=1,
+                reason="Exact bounded three-item live-demo request",
+            ),
+            CartAction(
+                type=ActionType.ADD,
+                product_id="tata_salt_1kg",
+                quantity=1,
+                reason="Exact bounded three-item live-demo request",
+            ),
+        ],
+        needs_clarification=False,
+        clarification_question_hi=None,
+    )
+
+
+def recognized_demo_milk_request(transcript: str) -> ParseResult | None:
+    """Reliably recognize only the exact one-item live-demo request.
+
+    This is intentionally narrower than the semantic parser: it cannot infer a brand,
+    pack, correction, or quantity and therefore cannot broaden checkout authority.
+    """
+
+    normalized = " ".join(transcript.casefold().split())
+    if any(token in normalized for token in _NEGATIONS + _CORRECTION_MARKERS):
+        return None
+    if any(token in normalized for token in _NON_MILK_CATALOG_MARKERS):
+        return None
+    if any(token in normalized for token in _CONFLICTING_LIVE_QUANTITIES):
+        return None
+    if not all(
+        (
+            any(marker in normalized for marker in _LIVE_MILK_MARKERS),
+            any(marker in normalized for marker in _MILK_WORDS),
+            any(marker in normalized for marker in _ONE_LITRE_MARKERS),
+            any(marker in normalized for marker in _ORDER_REQUEST_MARKERS),
+        )
+    ):
+        return None
+    return ParseResult(
+        actions=[
+            CartAction(
+                type=ActionType.ADD,
+                product_id="amul_taaza_1l",
+                quantity=1,
+                reason="Exact bounded live-demo request",
+            )
+        ],
+        needs_clarification=False,
+        clarification_question_hi=None,
+    )
+
 
 def is_bare_affirmation(transcript: str) -> bool:
     """Return true only for a short yes/okay with no transaction-specific amount."""

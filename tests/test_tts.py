@@ -4,9 +4,11 @@ from types import SimpleNamespace
 import pytest
 
 from dadi_cart.quote import QuoteLine, QuoteSnapshot
+from dadi_cart.swiggy_preview import SwiggyLivePreview, SwiggyLivePreviewItem
 from dadi_cart.tts import (
     SpeechSynthesisError,
     SpeechSynthesizer,
+    build_hindi_live_preview_script,
     build_hindi_quote_script,
 )
 
@@ -72,12 +74,53 @@ def test_spoken_script_uses_persisted_quote_amounts_and_disclosures() -> None:
     assert "कोई असली ऑर्डर नहीं हुआ" in script
     assert "अमूल ताज़ा दूध, एक लीटर के 1 पैकेट" in script
     assert "आलू, एक किलो के 2 पैकेट" in script
-    assert "सामान का कुल 137 रुपये" in script
-    assert "मॉक डिलीवरी शुल्क 20 रुपये" in script
-    assert "मॉक हैंडलिंग शुल्क 5 रुपये" in script
-    assert script.count("कुल देय राशि 162 रुपये") == 2
+    assert "सामान का कुल एक सौ सैंतीस रुपये" in script
+    assert "मॉक डिलीवरी शुल्क बीस रुपये" in script
+    assert "मॉक हैंडलिंग शुल्क पाँच रुपये" in script
+    assert script.count("कुल देय राशि एक सौ बासठ रुपये") == 2
     assert "पाँच मिनट के अंदर" in script
     assert "सिर्फ हाँ कहना काफी नहीं है" in script
+
+
+def test_live_preview_speaks_594_in_words_and_repeats_each_digit() -> None:
+    preview = SwiggyLivePreview(
+        items=(
+            SwiggyLivePreviewItem(
+                "fortune_sunflower_oil_1l",
+                "spin-4",
+                "sku-4",
+                "Fortune REF Sunflower Oil",
+                "870 g",
+                3,
+                19_400,
+                58_200,
+            ),
+        ),
+        bill_lines=(("Handling Fee", 1_200),),
+        payable_total_paise=59_400,
+        cod_display_name="Pay on delivery",
+        cart_cleared=True,
+    )
+
+    script = build_hindi_live_preview_script(
+        preview,
+        address_label="Naya Ghar",
+        checkout_enabled=False,
+        guardian_dry_run_enabled=True,
+    )
+
+    first_digits = script.index("पाँच, नौ, चार")
+    first_complete = script.index("पाँच सौ चौरानवे रुपये")
+    assert first_digits < first_complete
+    assert script.count("पाँच, नौ, चार") == 3
+    assert script.count("पाँच सौ चौरानवे रुपये") == 3
+    assert "तीन पैकेट" in script
+    assert "594" not in script
+    assert "534" not in script
+    assert "गार्डियन बॉट को approval के लिए भेजे जाएंगे" in script
+    assert "गार्डियन की मंज़ूरी के बिना आगे नहीं बढ़ेगा" in script
+    assert "कैश ऑन डिलीवरी से ऑर्डर करो, बोलिए" in script
+    assert "मॉक confirmation और गार्डियन approval का ड्राई रन" in script
 
 
 def test_synthesizer_requests_gpt_tts_opus_and_writes_ogg(tmp_path) -> None:

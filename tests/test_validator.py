@@ -1,6 +1,6 @@
 import pytest
 
-from dadi_cart.models import ActionType, CartAction, ParseResult
+from dadi_cart.models import ActionType, CartAction, ListQueryType, ParseResult
 from dadi_cart.validator import UnsafeParseError, validate_parse_result
 
 
@@ -26,6 +26,114 @@ def test_rejects_unknown_product() -> None:
     )
     with pytest.raises(UnsafeParseError, match="unknown product"):
         validate_parse_result(result)
+
+
+def test_one_arbitrary_product_can_be_a_bounded_discovery() -> None:
+    result = _result(
+        CartAction(
+            type=ActionType.DISCOVER,
+            search_query="Britannia brown bread 400 g",
+            alternate_search_queries=["brown bread", "whole wheat bread"],
+        )
+    )
+
+    validated = validate_parse_result(result)
+    assert validated.actions[0].search_query == "Britannia brown bread 400 g"
+    assert validated.actions[0].alternate_search_queries == [
+        "brown bread",
+        "whole wheat bread",
+    ]
+
+
+def test_accepts_multiple_unambiguous_discoveries() -> None:
+    result = _result(
+        CartAction(type=ActionType.DISCOVER, search_query="toor dal 2 kg"),
+        CartAction(type=ActionType.DISCOVER, search_query="lemon 2 pieces"),
+    )
+
+    assert validate_parse_result(result) is result
+
+
+@pytest.mark.parametrize(
+    "query_type",
+    [ListQueryType.COUNT, ListQueryType.CONTENTS, ListQueryType.SUMMARY],
+)
+def test_accepts_general_list_queries(query_type: ListQueryType) -> None:
+    result = _result(
+        CartAction(type=ActionType.QUERY_LIST, list_query_type=query_type)
+    )
+
+    assert validate_parse_result(result) is result
+
+
+def test_accepts_harmless_spoken_text_on_general_list_query() -> None:
+    result = _result(
+        CartAction(
+            type=ActionType.QUERY_LIST,
+            list_query_type=ListQueryType.CONTENTS,
+            list_query_text="पूरी लिस्ट में क्या-क्या आइटम्स हैं",
+        )
+    )
+    assert validate_parse_result(result) is result
+
+
+def test_accepts_explanatory_reason_on_list_query() -> None:
+    result = _result(
+        CartAction(
+            type=ActionType.QUERY_LIST,
+            list_query_type=ListQueryType.CONTENTS,
+            reason="User asked what is in the pending list",
+        )
+    )
+    assert validate_parse_result(result) is result
+
+
+def test_item_list_query_requires_bounded_item_text() -> None:
+    result = _result(
+        CartAction(
+            type=ActionType.QUERY_LIST,
+            list_query_type=ListQueryType.ITEM_QUANTITY,
+            list_query_text="dal",
+        )
+    )
+    assert validate_parse_result(result) is result
+
+    with pytest.raises(UnsafeParseError, match="requires list_query_text"):
+        validate_parse_result(
+            _result(
+                CartAction(
+                    type=ActionType.QUERY_LIST,
+                    list_query_type=ListQueryType.ITEM_PRESENCE,
+                )
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        CartAction(type=ActionType.DISCOVER),
+        CartAction(
+            type=ActionType.DISCOVER,
+            search_query="bread",
+            product_id="amul_taaza_1l",
+        ),
+        CartAction(
+            type=ActionType.ADD,
+            product_id="amul_taaza_1l",
+            quantity=1,
+            search_query="bread",
+        ),
+        CartAction(
+            type=ActionType.DISCOVER,
+            search_query="bread",
+            alternate_search_queries=["BREAD"],
+        ),
+    ],
+)
+def test_discovery_payload_cannot_cross_into_cart_actions(action: CartAction) -> None:
+    with pytest.raises(UnsafeParseError):
+        validate_parse_result(_result(action))
 
 
 @pytest.mark.parametrize("quantity", [0, 6, None])
@@ -91,6 +199,14 @@ def test_rejects_confirm_mixed_with_cart_action() -> None:
 def test_accepts_remove_without_quantity() -> None:
     result = _result(
         CartAction(type=ActionType.REMOVE, product_id="tata_salt_1kg")
+    )
+    assert validate_parse_result(result) is result
+
+
+def test_accepts_remove_combined_with_catalogue_discovery() -> None:
+    result = _result(
+        CartAction(type=ActionType.REMOVE, product_id="parle_g_800g", quantity=1),
+        CartAction(type=ActionType.DISCOVER, search_query="brown bread 400 g"),
     )
     assert validate_parse_result(result) is result
 
