@@ -34,4 +34,4 @@ Hindi/Hinglish voice note (Telegram)
 
 Need exact setup, environment variables, Swiggy MCP config, run commands, and test suites to replicate this repo?
 
-👉 Read **[AGENT_REPLICATE.md](./AGENT_REPLICATE.md)**
+Read **[AGENT_REPLICATE.md](./AGENT_REPLICATE.md)**
